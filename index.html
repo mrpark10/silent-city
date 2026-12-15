@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#ffffff">
+  <!-- 픽셀 건물 아이콘을 문서 안에 담습니다. -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' rx='3' fill='%23f2502a'/%3E%3Crect x='3' y='7' width='3' height='7' fill='%23fff'/%3E%3Crect x='7' y='3' width='3' height='11' fill='%23fff'/%3E%3Crect x='11' y='6' width='2' height='8' fill='%23fff'/%3E%3C/svg%3E">
+  <title>Silent City?! · 고요한 도시</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 윗줄: 픽셀 로고, 바로가기 버튼, 괴물 얼굴 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <h1 class="logo"><span id="logo" aria-hidden="true"></span><span class="sr">Silent City?! 고요한 도시</span></h1>
+      <nav class="nav" aria-label="화면 선택">
+        <a href="#city" aria-current="page">도시</a><a href="#study">공부</a><a href="#report">리포트</a><a href="#dex">도감</a><a href="#records">기록</a>
+      </nav>
+      <div class="header-tools"><a id="miniClock" href="#study" hidden><span class="sr">공부 시계 </span><span id="miniTime"></span></a><button id="helpButton" type="button" class="help-button">도움말</button>
+        <span id="avatarSmall" class="avatar small" aria-hidden="true"></span></div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- 선택한 화면만 표시하고, 시계와 도시는 계속 실행합니다. -->
+    <div data-view="city" id="city" class="city-view">
+<section class="card game" aria-label="집중 도시">
+        <div class="card-head"><h2>나의 집중 도시</h2><span id="sceneCaption" class="caption">첫 번째 건물을 기다리고 있어요</span></div>
+
+        <!-- 하늘, 언덕, 시대 건축물, 건물, 길, 땅을 뒤에서 앞 순서로 쌓습니다. 그림은 app.js가 픽셀로 그립니다. -->
+        <div class="city-scene" id="scene">
+          <div id="stars" class="stars" aria-hidden="true"></div>
+          <div id="sun" class="sun" aria-hidden="true"></div>
+          <div class="cloud cloud-one" aria-hidden="true"></div>
+          <div class="cloud cloud-two" aria-hidden="true"></div>
+          <div id="hills" class="hills" aria-hidden="true"></div>
+          <div id="landmarks" class="landmarks" aria-hidden="true"></div>
+          <div id="monster" class="monster" role="img" aria-label="소음 괴물"></div>
+          <div id="buildings" class="buildings" aria-hidden="true"></div>
+          <div id="worksite" class="worksite" hidden aria-hidden="true"><i></i></div>
+          <div id="street" class="street" aria-hidden="true"></div>
+          <div id="cityToast" class="city-toast" role="status"></div>
+          <div class="ground" aria-hidden="true"></div>
+        </div>
+
+        <ol id="eraTrack" class="era-track" aria-label="도시 시대 진행도"><li>고대</li><li>중세</li><li>산업</li><li>현대</li><li>미래</li></ol>
+
+        <div class="meters">
+          <div class="meter">
+            <div class="meter-title"><span id="progressText">시작 버튼을 눌러 도시를 만들어 보세요</span><strong id="progressTime">0 / 10초</strong></div>
+            <div class="bar progress-track"><div id="progressBar"></div></div>
+          </div>
+          <div class="meter">
+            <div class="meter-title"><span>주변 소리</span><strong id="soundLabel">측정 전</strong></div>
+            <div class="bar sound-track"><div id="soundBar"></div><i></i></div>
+          </div>
+        </div>
+
+        <div class="controls"><button id="startButton" class="primary">집중 시작하기</button><button id="endButton" class="secondary" disabled>집중 끝내기</button></div>
+        <p class="notice" id="notice" role="status">마이크는 소리의 크기만 확인해요. 소리는 녹음하거나 저장하지 않아요.</p>
+        <!-- 자주 바꾸지 않는 설정은 필요할 때 펼칩니다. -->
+        <details id="citySettings" class="city-settings">
+          <summary>집중 설정 <small>할 일 · 난이도 · 괴물</small></summary>
+        <!-- 지금 하는 일: 고르면 그 할 일에 집중 시간이 쌓입니다. -->
+        <label class="task-row"><span class="level-label">지금 하는 일</span>
+          <select id="taskSelect"><option value="">고르지 않음</option></select>
+        </label>
+
+        <!-- 난이도: '보통'이 기획서 규칙입니다. 집중하는 동안에는 바꿀 수 없어요. -->
+        <div class="level-row">
+          <span class="level-label">난이도</span>
+          <div id="levelPicker" class="level-picker" role="radiogroup" aria-label="난이도"></div>
+          <p id="levelHint" class="level-hint"></p>
+        </div>
+
+<section class="picker" aria-label="괴물 고르기">
+        <div class="card-head"><h2>찾아올 괴물</h2><span id="monsterName" class="pick-now">공룡</span></div>
+        <p class="card-sub">시끄러워지면 이 괴물이 도시에 쳐들어와요.</p>
+        <div id="monsterPicker" class="pick-grid" role="radiogroup" aria-label="괴물 종류"></div>
+      </section>
+        </details>
+      </section>
+<section class="card profile" aria-label="내 도시">
+        <div class="card-head"><h2>내 도시</h2><div class="live-badge"><span id="statusDot"></span><span id="status">시작을 기다리는 중</span></div></div>
+        <div id="avatarBig" class="avatar big" aria-hidden="true"></div>
+        <p id="eraName" class="era-name">고대 시대</p>
+        <p id="eraNext" class="era-next">중세 시대까지 5채</p>
+        <dl class="rows">
+          <div class="row"><dt>집중 시간</dt><dd id="timer" class="pixel-num">00:00</dd></div>
+          <div class="row"><dt>도시의 건물</dt><dd><span id="buildingCount" class="pixel-num">0</span><span class="unit">채</span></dd></div>
+        </dl>
+        <!-- 모든 기록을 합친 값입니다. -->
+        <dl class="totals">
+          <div><dt>완료한 할 일</dt><dd id="doneCount">0개</dd></div>
+          <div><dt>총 집중 시간</dt><dd id="totalTime">0분</dd></div>
+        </dl>
+      </section>
+    </div>
+    <div data-view="study" id="study" class="study-view" hidden>
+<section class="card study-clock" aria-label="공부 시계">
+        <div class="card-head"><h2>공부 시계</h2>
+          <div class="clock-tabs" aria-label="시계 종류"><button id="countMode" type="button" aria-pressed="true">타이머</button><button id="watchMode" type="button" aria-pressed="false">스톱워치</button></div>
+        </div>
+        <div id="studyTime" class="pixel-num" role="timer">25:00</div>
+        <label id="minuteField" class="minute-field">목표 시간 <input id="clockMinutes" type="number" min="1" max="240" value="25" required> 분</label>
+        <p id="studyStatus" role="status"></p>
+        <div class="clock-actions"><button id="clockToggle" class="primary">시작</button><button id="clockReset" class="secondary">초기화</button></div>
+      </section>
+<section class="card study-plan" aria-label="공부 계획">
+        <div class="card-head"><h2>공부 계획</h2></div>
+        <form id="planForm"><label>할 일<input id="planTitle" placeholder="예) 수학 오답 3문제 풀기" maxlength="80" required></label>
+          <label>시간(분)<input id="planMinutes" type="number" min="1" max="240" value="25" required></label><button class="primary">추가</button></form>
+        <ul id="planList"></ul><p id="planStatus" role="status"></p>
+      </section>
+<section class="card music" aria-label="공부 음악">
+        <div class="card-head"><h2>공부 음악</h2><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span></div>
+        <div class="now-playing"><strong id="musicTitle">전주곡 C장조</strong><span id="musicBy">바흐</span></div>
+        <div class="music-actions">
+          <button id="musicToggle" type="button" class="primary" aria-pressed="false">음악 켜기</button>
+          <button id="musicNext" type="button" class="secondary" disabled>다음 곡</button>
+        </div>
+        <label class="music-volume">음량 <input id="musicVolume" type="range" min="0" max="100" value="60"></label>
+        <p class="card-sub">바흐 · 파헬벨 · 브람스. 음악은 소음으로 세지 않아요. 이어폰을 쓰면 더 정확해요.</p>
+      </section>
+    </div>
+<section data-view="report" hidden id="report" class="card report" aria-label="집중 리포트">
+        <div class="card-head"><div><h2>집중 리포트</h2><p class="card-sub">10초 이상 집중한 기록으로 계산해요.</p></div></div>
+        <div class="report-tiles">
+          <div class="tile"><span>오늘</span><strong id="statToday">0분</strong></div>
+          <div class="tile"><span>최근 7일</span><strong id="statWeek">0분</strong></div>
+          <div class="tile"><span>연속 집중</span><strong id="statStreak">0일</strong></div>
+          <div class="tile"><span>최고 기록</span><strong id="statBest">0채</strong></div>
+        </div>
+        <div class="week-chart">
+          <p class="chart-title">최근 7일 집중 시간 <span id="chartMax"></span></p>
+          <div id="weekBars" class="week-bars"></div>
+          <table id="weekTable" class="sr"><caption>최근 7일 집중 시간</caption><thead><tr><th>날짜</th><th>집중 시간(분)</th></tr></thead><tbody></tbody></table>
+        </div>
+      </section>
+<section data-view="dex" hidden id="dex" class="card dex" aria-label="도감">
+        <div class="card-head"><div><h2>도감</h2><p class="card-sub">집중할수록 하나씩 열려요.</p></div><span id="dexCount" class="pick-now">0 / 0</span></div>
+        <h3 class="dex-title">시대 건축물</h3>
+        <div id="dexEras" class="dex-grid eras"></div>
+        <h3 class="dex-title">만난 괴물</h3>
+        <div id="dexMonsters" class="dex-grid monsters"></div>
+        <h3 class="dex-title">배지</h3>
+        <div id="dexBadges" class="dex-grid badges"></div>
+      </section>
+<section data-view="records" hidden id="records" class="card history" aria-label="도시 기록">
+        <div class="card-head"><div><h2>도시 기록</h2><p class="card-sub">집중을 마치면 그날의 도시가 여기에 남아요.</p></div><button id="clearHistory" class="text-button" type="button">기록 지우기</button></div>
+        <div id="historyList" class="history-list"></div>
+        <nav id="recordPager" class="record-pager" aria-label="기록 페이지" hidden>
+          <button id="olderBack" type="button" class="text-button">이전</button>
+          <span id="pageNumber" role="status"></span><button id="olderNext" type="button" class="text-button">다음</button>
+        </nav>
+      </section>
+  </main>
+  <!-- 처음 온 사람에게 보여 주는 안내(튜토리얼). 도움말 버튼으로 다시 볼 수 있어요. -->
+  <div id="tour" class="tour" hidden>
+    <div class="tour-spot" aria-hidden="true"></div>
+    <div class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+      <p id="tourStep" class="tour-step"></p>
+      <h2 id="tourTitle"></h2>
+      <p id="tourText"></p>
+      <div class="tour-actions"><button id="tourSkip" type="button" class="text-button">건너뛰기</button><button id="tourPrev" type="button" class="secondary">이전</button><button id="tourNext" type="button" class="primary">다음</button></div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
