@@ -30,6 +30,8 @@
 
         <!-- 하늘, 언덕, 시대 건축물, 건물, 길, 땅을 뒤에서 앞 순서로 쌓습니다. 그림은 app.js가 픽셀로 그립니다. -->
         <div class="city-scene" id="scene">
+          <!-- world: 완공 연출 때 카메라처럼 확대되는 층. 알림 글자는 확대되지 않게 바깥에 둡니다. -->
+          <div id="world" class="world">
           <div id="stars" class="stars" aria-hidden="true"></div>
           <div id="sun" class="sun" aria-hidden="true"></div>
           <div class="cloud cloud-one" aria-hidden="true"></div>
@@ -40,8 +42,9 @@
           <div id="buildings" class="buildings" aria-hidden="true"></div>
           <div id="worksite" class="worksite" hidden aria-hidden="true"><i></i></div>
           <div id="street" class="street" aria-hidden="true"></div>
-          <div id="cityToast" class="city-toast" role="status"></div>
           <div class="ground" aria-hidden="true"></div>
+          </div>
+          <div id="cityToast" class="city-toast" role="status"></div>
         </div>
 
         <ol id="eraTrack" class="era-track" aria-label="도시 시대 진행도"><li>고대</li><li>중세</li><li>산업</li><li>현대</li><li>미래</li></ol>

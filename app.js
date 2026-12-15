@@ -24,11 +24,9 @@ let interval, track, sessionDate, startedAt, lastSave, average, loud, loudSince;
 // 같은 세션과 자리 번호로 항상 같은 건물 모양을 고릅니다.
 let citySeed = Math.random();
 let drawnBuildings = 0;
-let columns = 0;
 let sceneWidth = 0;
 let toastTimer;
 let strikeUntil = 0;
-const visibleLots = new Map();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const rewards = [[5, '길가에 나무와 가로등이 생겼어요!'], [10, '작은 공원에 분수가 솟아요!'],
   [15, '거리에 이웃들이 찾아왔어요!'], [20, '도시의 첫 야경이에요!']];
@@ -437,58 +435,286 @@ function lotRandom(number, detail) {
   return value - Math.floor(value);
 }
 
-// 앞줄과 가운데 줄은 그대로 두고, 먼 줄에는 가장 최근에 지은 구역을 보여 줍니다.
-function lotPosition(number) {
-  const row = Math.min(2, Math.floor((number - 1) / columns));
-  const column = (number - 1) % columns;
-  const pitch = Math.min(52, (sceneWidth - 112) / columns);
-  return { row, x: 9 + column * pitch + row * 5, y: 36 + row * 26 };
-}
+// ══ 판타지 도시: 건물 수 → 도시 모습 ══════════════════════════════
+// 건물 수(buildings)는 그대로 세고, 그 수로 '도시가 지금 어떤 모습인지'를 정합니다.
+//  1단계 진화: 자리(lot)마다 오두막 → 2층집 → 탑 → 대표 건물(4단)로 자랍니다.
+//  2단계 합체: 대표 건물 두 채가 다리와 돔으로 이어진 요새가 됩니다.
+//  3단계 하늘섬: 가운데 뒤로 하늘섬이 떠올라 다섯 단계에 걸쳐 왕궁이 됩니다.
+//  4단계 확장: 뒤쪽에 마을이 생기고, 하늘에 비행선이 늘어납니다.
+// 괴물이 건물을 부수면 같은 규칙으로 한 단계 뒤로 돌아갑니다.
+const LINES = [
+  { key: 'light', name: '하늘 등대', accent: '#ef5a43' },
+  { key: 'clock', name: '별빛 시계탑', accent: '#3f6fb5' },
+  { key: 'mill', name: '바람 풍차', accent: '#f2c14e' },
+  { key: 'tree', name: '거목 나무집', accent: '#4f9a5a' },
+  { key: 'ship', name: '뱃머리 여관', accent: '#2fa3b5' },
+  { key: 'magic', name: '수정 마법탑', accent: '#2b8f9a' }
+];
+const PAIR_NAMES = ['하늘 다리 성문', '거목 풍차 마을', '수정 항구 요새'];
+const GRAND_STAGES = ['하늘섬이 떠올랐어요', '하늘섬에 성벽이 생겼어요', '하늘섬에 탑이 솟았어요', '첨탑과 깃발이 올라갔어요', '하늘섬 왕궁 완성!'];
+const STONE = '#c9c2b4', WOOD = '#a0663c', DARKWOOD = '#7a4a2a', PLASTER = '#f1dfb8';
+const drawn = new Map();   // 지금 장면에 있는 것: id → { node, sig }
+let lots = 0;              // 앞줄 자리 수(넓은 화면 6, 좁은 화면 4)
+let lastBuilt = null;      // 가장 최근에 지어진 건물(괴물이 노려봅니다)
+const grandLift = () => Math.round(($('scene').clientHeight || 360) * 0.3);   // 하늘섬이 땅에서 떠 있는 높이(px)
+// 그림 1칸의 화면 크기(px): 좁으면 3, 보통 4, 넓고 높은 장면이면 5
+const unit = () => (sceneWidth < 520 ? 3 : sceneWidth >= 760 && ($('scene').clientHeight || 0) >= 420 ? 5 : 4);
 
-function placeLot(node, number) {
-  const {row, x, y} = lotPosition(number);
-  node.style.left = x + 'px';
-  node.style.bottom = y + 'px';
-  node.dataset.row = row;
-}
-
-// 건물 종류마다 지붕과 창문 모양이 다른 픽셀 그림입니다. w, h는 칸 수이고 roof는 벽 위로 올라가는 칸 수입니다.
-function buildingArt(kind, w, h) {
-  const roof = {house: Math.ceil(w / 2) + 1, shop: 0, flats: 1, tower: 5}[kind];
-  const top = roof, bottom = roof + h, cx = Math.floor(w / 2);
-  let art = figure([[1, top + 1, w - 2, h, '.wall']]) + rect(w - 3, top + 1, 2, h - 1, 'rgba(0,0,0,.18)');
-  if (kind === 'house') {
-    art += stairs(cx, top + 2, roof + 1, INK) + stairs(cx, top + 1, roof, '#b8473a', '#8f2c34');
-    if (h >= 8) art += rect(2, top + 4, 2, 2, '.w') + rect(w - 4, top + 4, 2, 2, '.w');
-    art += rect(cx - 1, bottom - 3, 2, 3, '#5b3a29');
-  } else if (kind === 'shop') {
-    for (let x = 0; x < w; x++) art += rect(x, top + 2, 1, 2, x % 2 ? '#fff1d0' : '#ef5a43');
-    if (h >= 10) art += rect(2, top + 6, w - 4, 2, '.w');
-    for (let y = top + 10; y < bottom - 5; y += 3) art += rect(2, y, 2, 2, '.w') + rect(w - 4, y, 2, 2, '.w');
-    art += rect(cx - 1, bottom - 3, 2, 3, '#5b3a29');
-  } else if (kind === 'flats') {
-    art += rect(0, 0, w, 1, INK);
-    for (let y = top + 3; y < bottom - 2; y += 3) for (let x = 2; x <= w - 4; x += 3) art += rect(x, y, 2, 2, '.w');
-  } else {
-    art += rect(cx, 0, 1, roof, INK) + rect(cx, 0, 1, 1, '.beacon') + rect(2, roof - 1, w - 4, 1, INK);
-    for (let y = top + 3; y < bottom - 2; y += 2) art += rect(2, y, w - 4, 1, '.w');
+function cityPlan(n) {
+  const plan = [];
+  const front = Math.min(n, lots * 4);
+  for (let i = 0; i < lots; i++) {
+    const tier = Math.floor(front / lots) + (i < front % lots ? 1 : 0);
+    if (tier) plan.push({ id: 'lot' + i, kind: 'lot', lot: i, line: LINES[i % LINES.length], tier });
   }
-  return { art: svg(w, bottom, art), height: bottom };
+  let rest = n - lots * 4;
+  const pairs = Math.floor(lots / 2);
+  for (let k = 0; k < Math.min(pairs, Math.max(0, rest)); k++) {
+    plan.splice(plan.findIndex(p => p.id === 'lot' + 2 * k), 2,
+      { id: 'pair' + k, kind: 'pair', lot: 2 * k, k, a: LINES[(2 * k) % 6], b: LINES[(2 * k + 1) % 6], tier: 5 });
+  }
+  rest -= pairs;
+  if (rest > 0) plan.push({ id: 'grand', kind: 'grand', tier: Math.min(5, rest) });
+  rest -= 5;
+  for (let i = 0; i < Math.min(lots * 2, Math.max(0, rest)); i++) plan.push({ id: 'back' + i, kind: 'back', i, line: LINES[(i * 5) % 6], tier: 2 });
+  rest -= lots * 2;
+  for (let i = 0; i < Math.min(8, Math.max(0, rest)); i++) plan.push({ id: 'sky' + i, kind: 'sky', i, line: LINES[i % 6], tier: 1 });
+  return plan;
+}
+const sigOf = item => `${item.kind}-${item.tier}-${lots}`;
+
+// 색을 조금 어둡게(그림자 색)
+function shade(hex, k = 0.72) {
+  const v = parseInt(hex.slice(1), 16);
+  const c = [v >> 16, (v >> 8) & 255, v & 255].map(x => Math.round(x * k));
+  return '#' + c.map(x => x.toString(16).padStart(2, '0')).join('');
 }
 
-function makeBuilding(number) {
-  const kind = number <= 3 ? 'house' : number <= 8 ? 'shop' : number <= 15 ? 'flats' : 'tower';
-  const base = {house: 6, shop: 10, flats: 15, tower: 19}; // 벽 높이(칸)
-  const colors = ['#e2725b', '#f2c14e', '#7fb069', '#8fb8d6', '#d9b48f', '#e89a5d'];
-  const w = 7 + Math.floor(lotRandom(number, 2) * 3);
-  const {art, height} = buildingArt(kind, w, base[kind] + Math.floor(lotRandom(number, 3) * 7));
+// ── 1~2단: 오두막, 2층집 ──
+function hutArt(c) {
+  return { w: 11, h: 12, art: figure([[1, 6, 9, 6, WOOD]]) + rect(8, 7, 2, 5, 'rgba(0,0,0,.18)') +
+    stairs(5, 7, 7, INK) + stairs(5, 6, 6, '#e8c26a', '#c99a45') + rect(4, 9, 2, 3, c) + rect(7, 8, 2, 2, '.w') };
+}
+function houseArt(c) {
+  return { w: 14, h: 21, art: figure([[1, 14, 12, 7, STONE], [1, 7, 12, 7, PLASTER], [10, 1, 2, 5, STONE]]) +
+    rect(1, 7, 12, 1, DARKWOOD) + rect(1, 13, 12, 1, DARKWOOD) + rect(4, 8, 1, 5, DARKWOOD) + rect(9, 8, 1, 5, DARKWOOD) +
+    rect(2, 9, 2, 2, '.w') + rect(6, 9, 2, 2, '.w') + rect(10, 9, 2, 2, '.w') +
+    stairs(7, 8, 8, INK) + stairs(7, 7, 7, c, shade(c)) +
+    rect(5, 16, 3, 5, '#5b3a29') + rect(9, 16, 3, 2, '.w') + rect(1, 15, 12, 1, 'rgba(0,0,0,.12)') };
+}
+
+// ── 3~4단: 자리마다 다른 대표 건물 (4단이 더 높고 장식이 많습니다) ──
+function signatureArt(line, tier) {
+  const c = line.accent, big = tier >= 4;
+  if (line.key === 'light') {
+    const h = big ? 42 : 30;
+    let a = figure([[4, 10, 6, 8, '#fff7ea'], [3, 18, 8, 8, '#fff7ea'], [2, 26, 10, h - 31, '#fff7ea'], [1, h - 5, 12, 5, STONE], [4, 4, 6, 5, '#ffe9a8']]);
+    for (let y = 12; y < h - 6; y += 6) a += rect(y < 18 ? 4 : y < 26 ? 3 : 2, y, y < 18 ? 6 : y < 26 ? 8 : 10, 3, c);
+    a += rect(3, 9, 8, 1, INK) + rect(6, 5, 2, 3, '.lamp') + stairs(7, 4, 4, INK) + stairs(7, 3, 3, c) + rect(6, h - 4, 2, 4, '#5b3a29');
+    if (big) a += `<g class="beam">${rect(10, 5, 14, 1, '#fff3b0') + rect(10, 6, 18, 1, '#fff3b0') + rect(10, 7, 14, 1, '#fff3b0')}</g>`;
+    return { w: 14, h, art: a };
+  }
+  if (line.key === 'clock') {
+    const h = big ? 44 : 30;
+    let a = figure([[2, 10, 10, h - 10, STONE]]) + rect(9, 11, 2, h - 11, 'rgba(0,0,0,.15)') +
+      stairs(7, 11, 9, INK) + stairs(7, 10, 8, c, shade(c)) + rect(7, 0, 1, 3, GOLD) +
+      blob(3, 13, 8, 8, INK, 2) + blob(4, 14, 6, 6, '#fff7ea', 2) +
+      `<g class="hands" style="transform-origin:7.5px 17.5px">${rect(7, 15, 1, 3, INK) + rect(7, 17, 3, 1, INK)}</g>`;
+    for (let y = 24; y < h - 6; y += 6) a += rect(6, y, 2, 3, '.w');
+    if (big) a += rect(1, 22, 12, 2, DARKWOOD) + rect(1, 21, 1, 1, DARKWOOD) + rect(12, 21, 1, 1, DARKWOOD) + rect(5, h - 6, 4, 6, '#5b3a29') + rect(6, 1, 3, 1, GOLD);
+    return { w: 14, h, art: a };
+  }
+  if (line.key === 'mill') {
+    const h = big ? 40 : 30, len = big ? 9 : 6;
+    const blade = figure([[7, 11 - len, 2, len - 1, '#fff7ea'], [7, 13, 2, len - 1, '#fff7ea'], [9 - len - 1, 11, len - 1, 2, '#fff7ea'], [10, 11, len - 1, 2, '#fff7ea']]);
+    const a = figure([[5, 13, 6, 8, WOOD], [4, 21, 8, h - 21, PLASTER]]) + stairs(8, 14, 5, INK) + stairs(8, 13, 4, c, shade(c)) +
+      rect(7, 26, 2, 2, '.w') + rect(6, h - 5, 4, 5, '#5b3a29') + rect(4, 21, 8, 1, DARKWOOD) +
+      `<g class="blades" style="transform-origin:8px 12px">${blade}${rect(7, 11, 2, 2, INK)}</g>`;
+    return { w: 16, h, art: a };
+  }
+  if (line.key === 'tree') {
+    const h = big ? 44 : 30, G = '#3f9a4a';
+    let a = figure([[7, 12, 4, h - 12, DARKWOOD], [5, h - 3, 8, 3, DARKWOOD], [0, 4, 18, 11, G, 3], [3, 0, 12, 7, G, 3]]) +
+      blob(2, 5, 6, 3, '#6fcf5f', 1) + blob(9, 1, 5, 3, '#6fcf5f', 1) + rect(10, 18, 1, h - 21, '#c99a45');
+    for (let y = 19; y < h - 3; y += 3) a += rect(9, y, 3, 1, '#c99a45');
+    if (big) a += figure([[5, 8, 8, 5, WOOD]]) + stairs(9, 9, 4, INK) + stairs(9, 8, 3, '#c8473b') + rect(7, 10, 2, 2, '.w') + rect(12, 16, 2, 2, '.lamp');
+    return { w: 18, h, art: a };
+  }
+  if (line.key === 'ship') {
+    const h = big ? 40 : 30;
+    let a = figure([[0, h - 9, 18, 5, '#8a5a3a'], [2, h - 4, 14, 4, '#8a5a3a'], [3, h - 16, 12, 7, PLASTER]]) +
+      rect(0, h - 7, 18, 1, c) + rect(5, h - 14, 2, 2, '.w') + rect(9, h - 14, 2, 2, '.w') + rect(13, h - 14, 1, 2, '.w') + stairs(9, h - 15, 7, INK) + stairs(9, h - 16, 6, c, shade(c));
+    if (big) a += rect(9, 2, 1, h - 21, INK) + figure([[4, 5, 10, 9, '#fff7ea', 1]]) + rect(4, 9, 10, 1, c) + `<g class="flag">${rect(10, 2, 4, 2, c)}</g>`;
+    return { w: 18, h, art: a };
+  }
+  // 수정 마법탑: 돌 덩어리가 엇갈려 쌓이고, 꼭대기에 빛나는 수정
+  const h = big ? 44 : 30;
+  const parts = [];
+  for (let y = h, k = 0; y > 14; y -= 7, k++) parts.push([2 + (k % 2), Math.max(14, y - 7), 10, Math.min(7, y - 14), '#9aa3b5']);
+  let a = figure(parts) + stairs(7, 15, 9, INK) + stairs(7, 14, 8, '#2b6f7a', '#1d4f57') + rect(9, 4, 2, 2, '#2b6f7a');
+  for (let y = 18; y < h - 4; y += 7) a += rect(6, y, 2, 3, '.w');
+  a += `<g class="crystal">${figure([[6, 0, 3, 4, '#7ff0ff', 1]])}</g>`;
+  if (big) a += `<g class="float">${figure([[0, 20, 2, 2, '#9aa3b5'], [13, 28, 2, 2, '#9aa3b5']])}</g>`;
+  return { w: 14, h, art: a };
+}
+
+// 합체 요새: 양옆 대표 건물 + 가운데 큰 홀과 금빛 돔, 다리, 깃발
+function pairArt(item) {
+  const A = signatureArt(item.a, 4), B = signatureArt(item.b, 4);
+  const w = 46, h = 50;
+  const hall = figure([[13, 28, 20, 22, '#e9e1d0'], [15, 14, 16, 14, GOLD, 6]]) + blob(19, 38, 8, 12, '#5b3a29', 3) +
+    rect(12, 20, 22, 3, DARKWOOD) + rect(12, 19, 22, 1, INK) + rect(16, 29, 3, 7, item.a.accent) + rect(27, 29, 3, 7, item.b.accent) +
+    rect(22, 10, 2, 5, GOLD) + `<g class="flag">${rect(24, 10, 5, 3, item.a.accent)}</g>` + rect(17, 17, 3, 2, '#fff6c8');
+  return { w, h, art: `<g transform="translate(0 ${h - A.h})">${A.art}</g>${hall}<g transform="translate(${w - B.w} ${h - B.h})">${B.art}</g>` };
+}
+
+// 하늘섬 왕궁: 단계(tier 1~5)가 오를 때마다 성벽 → 탑 → 첨탑 → 수정이 더해집니다.
+function grandArt(stage) {
+  const w = 64, h = 64;
+  let a = '';
+  if (stage >= 5) a += `<g class="aura">${blob(2, 0, 60, 44, 'rgba(255,240,170,.35)', 14)}</g>`;
+  for (let i = 0; i < 18; i++) a += rect(4 + i, 44 + i, 56 - i * 2, 1, i % 3 ? '#8a7a6a' : '#76685a');
+  a += rect(2, 41, 60, 3, '#62c95a') + rect(4, 44, 56, 1, '#3f9a4a') + `<g class="fall">${rect(51, 44, 3, 20, '#8fd3f0')}</g>`;
+  a += rect(6, 36, 2, 5, DARKWOOD) + figure([[3, 31, 8, 6, '#3f9a4a', 2]]);
+  if (stage >= 2) {
+    const crenels = [];
+    for (let x = 14; x < 50; x += 4) crenels.push([x, 27, 2, 2, '#e9e1d0']);
+    a += figure([...crenels, [14, 29, 36, 12, '#e9e1d0']]) + blob(28, 33, 8, 8, '#5b3a29', 3);
+  }
+  if (stage >= 3) a += figure([[12, 16, 8, 25, '#e9e1d0'], [44, 16, 8, 25, '#e9e1d0'], [25, 10, 14, 31, '#f4eee2']]) +
+    rect(15, 22, 2, 3, '.w') + rect(47, 22, 2, 3, '.w') + rect(31, 16, 2, 3, '.w') + rect(28, 24, 2, 3, '.w') + rect(34, 24, 2, 3, '.w');
+  if (stage >= 4) a += stairs(16, 16, 8, INK) + stairs(16, 15, 7, '#3f6fb5', '#2c5089') + stairs(48, 16, 8, INK) + stairs(48, 15, 7, '#3f6fb5', '#2c5089') +
+    stairs(32, 10, 9, INK) + stairs(32, 9, 8, '#3f6fb5', '#2c5089') + `<g class="flag">${rect(16, 5, 1, 4, INK) + rect(17, 5, 4, 2, GOLD) + rect(48, 5, 1, 4, INK) + rect(49, 5, 4, 2, '#ef5a43')}</g>`;
+  if (stage >= 5) a += `<g class="crystal">${figure([[30, -3, 5, 6, '#7ff0ff', 1]])}</g>`;
+  return { w, h, art: a };
+}
+
+// 비행선: 풍선 + 곤돌라 + 프로펠러
+function airshipArt(c) {
+  return { w: 20, h: 13, art: figure([[2, 0, 16, 7, c, 3], [6, 9, 8, 3, WOOD]]) + rect(4, 2, 12, 1, 'rgba(255,255,255,.35)') +
+    rect(6, 7, 1, 2, INK) + rect(13, 7, 1, 2, INK) + `<g class="prop">${rect(15, 9, 1, 3, INK)}</g>` + rect(8, 10, 2, 1, '.w') };
+}
+
+function itemArt(item) {
+  if (item.kind === 'pair') return pairArt(item);
+  if (item.kind === 'grand') return grandArt(item.tier);
+  if (item.kind === 'sky') return airshipArt(item.line.accent);
+  if (item.kind === 'back') return houseArt(item.line.accent);
+  return item.tier === 1 ? hutArt(item.line.accent) : item.tier === 2 ? houseArt(item.line.accent) : signatureArt(item.line, item.tier);
+}
+
+function makeItem(item) {
+  const {w, h, art} = itemArt(item);
+  // 하늘섬은 장면 높이에 맞춰 줄여서 위로 잘리지 않게 합니다.
+  const sceneH = $('scene').clientHeight || 360;
+  const scale = item.kind === 'grand' ? Math.min(unit(), (sceneH - 36 - grandLift() - 14) / h)
+    : unit() * (item.kind === 'back' ? 0.55 : item.kind === 'sky' ? 0.7 : item.kind === 'pair' ? 0.85 : 1);
   const node = document.createElement('div');
-  node.className = 'building ' + kind;
-  node.style.setProperty('--facade', colors[Math.floor(lotRandom(number, 1) * colors.length)]);
-  node.style.width = w * BLOCK + 'px';
-  node.style.height = height * BLOCK + 'px';
-  node.innerHTML = art;
+  node.className = 'building ' + item.kind;
+  node.style.setProperty('--facade', (item.line || item.a || LINES[2]).accent);
+  node.style.width = w * scale + 'px';
+  node.style.height = h * scale + 'px';
+  node.innerHTML = svg(w, h, art);
   return node;
+}
+
+// 장면 안 자리: 앞줄은 자리 칸의 가운데, 합체 요새는 두 칸 사이, 하늘섬은 한가운데 공중
+function placeItem(node, item) {
+  const margin = 12, lotW = (sceneWidth - margin * 2) / lots;
+  const height = $('scene').clientHeight || 360;
+  let cx, bottom = 36;
+  if (item.kind === 'lot') cx = margin + (item.lot + 0.5) * lotW;
+  else if (item.kind === 'pair') cx = margin + (item.lot + 1) * lotW;
+  else if (item.kind === 'grand') { cx = sceneWidth / 2; bottom = 36 + grandLift(); }
+  else if (item.kind === 'back') cx = margin + (item.i + 0.5) * (sceneWidth - margin * 2) / (lots * 2);
+  else {
+    // 비행선은 하늘섬을 가리지 않게 왼쪽·오른쪽 하늘에 번갈아 띄웁니다.
+    const side = item.i % 2 ? 0.7 : 0.04;
+    cx = sceneWidth * (side + 0.06 + Math.floor(item.i / 2) * 0.055);
+    bottom = height * (0.6 + (item.i % 4) * 0.08);
+  }
+  node.style.left = cx - parseFloat(node.style.width) / 2 + 'px';
+  node.style.bottom = bottom + 'px';
+}
+
+// ── 짓는 연출 ──
+// 모든 건물: 땅에서 빛기둥이 솟고 건물이 밀려 올라옵니다.
+// 대표 건물 완성·합체·하늘섬: 카메라가 다가가고, 위아래 검은 띠, '완공!' 현수막, 불꽃놀이.
+function milestone(item) {
+  if (item.kind === 'lot' && item.tier === 4) return [item.line.name + ' 완공!', '대표 건물이 완성됐어요'];
+  if (item.kind === 'pair') return [PAIR_NAMES[item.k % PAIR_NAMES.length] + ' 완공!', '두 건물이 하나로 합쳐졌어요'];
+  if (item.kind === 'grand') return [GRAND_STAGES[item.tier - 1], item.tier === 5 ? '도시의 상징이 완성됐어요' : `하늘섬 ${item.tier} / 5단계`];
+  if (item.kind === 'sky' && item.i === 0) return ['첫 비행선 출항!', '하늘길이 열렸어요'];
+  return null;
+}
+
+function lightPillar(node) {
+  const pillar = document.createElement('i');
+  pillar.className = 'pillar';
+  pillar.style.left = parseFloat(node.style.left) + node.offsetWidth / 2 - 14 + 'px';
+  pillar.style.bottom = node.style.bottom;
+  $('world').append(pillar);
+  pillar.animate([{ opacity: 0, transform: 'scaleY(.2)' }, { opacity: 1, transform: 'scaleY(1)', offset: .3 }, { opacity: 0, transform: 'scaleY(1.1)' }],
+    { duration: 900, easing: 'steps(6, end)' }).finished.then(() => pillar.remove());
+}
+
+let cinemaUntil = 0;
+function cinematic(node, [title, sub]) {
+  if (reducedMotion.matches) return showToast(title);
+  const now = performance.now();
+  if (now < cinemaUntil) return showToast(title);  // 연출이 겹치면 알림으로만
+  cinemaUntil = now + 2600;
+  const scene = $('scene'), world = $('world');
+  const cx = parseFloat(node.style.left) + node.offsetWidth / 2;
+  const cy = scene.clientHeight - parseFloat(node.style.bottom) - node.offsetHeight / 2;
+  world.style.transformOrigin = `${cx}px ${cy}px`;
+  world.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.14)', offset: .22 }, { transform: 'scale(1.14)', offset: .78 }, { transform: 'scale(1)' }],
+    { duration: 2600, easing: 'cubic-bezier(.4,0,.2,1)' });
+  scene.classList.add('cinema');
+  const banner = document.createElement('div');
+  banner.className = 'banner';
+  banner.innerHTML = '<strong></strong><small></small>';
+  banner.querySelector('strong').textContent = title;
+  banner.querySelector('small').textContent = sub;
+  scene.append(banner);
+  banner.animate([{ opacity: 0, transform: 'translate(-50%, 12px) scale(.9)' }, { opacity: 1, transform: 'translate(-50%, 0) scale(1)', offset: .15 },
+    { opacity: 1, transform: 'translate(-50%, 0) scale(1)', offset: .85 }, { opacity: 0, transform: 'translate(-50%, -8px) scale(1)' }],
+    { duration: 2400, delay: 200, easing: 'steps(12, end)', fill: 'backwards' });
+  // 불꽃놀이: 하늘 세 군데에서 픽셀 불꽃이 퍼졌다가 떨어집니다.
+  const colors = ['#ffd23f', '#ef5a43', '#7ff0ff', '#ffffff', '#62c95a'];
+  for (let burst = 0; burst < 3; burst++) {
+    const bx = scene.clientWidth * (0.2 + Math.random() * 0.6), by = scene.clientHeight * (0.12 + Math.random() * 0.22);
+    for (let i = 0; i < 14; i++) {
+      const spark = document.createElement('i');
+      spark.className = 'spark';
+      spark.style.left = bx + 'px';
+      spark.style.top = by + 'px';
+      spark.style.background = colors[(i + burst) % colors.length];
+      scene.append(spark);
+      const angle = (i / 14) * Math.PI * 2, dist = 34 + Math.random() * 22;
+      spark.animate([{ transform: 'translate(0,0)', opacity: 1 }, { transform: `translate(${Math.cos(angle) * dist}px, ${Math.sin(angle) * dist}px)`, opacity: 1, offset: .55 },
+        { transform: `translate(${Math.cos(angle) * dist * 1.1}px, ${Math.sin(angle) * dist + 26}px)`, opacity: 0 }],
+        { duration: 1100, delay: 350 + burst * 380, easing: 'steps(8, end)', fill: 'backwards' }).finished.then(() => spark.remove());
+    }
+  }
+  setTimeout(() => { scene.classList.remove('cinema'); banner.remove(); }, 2650);
+}
+
+function announceBuild(node, item, quiet) {
+  lightPillar(node);
+  node.classList.add('rising');
+  const big = milestone(item);
+  if (big && !quiet) cinematic(node, big);
+}
+
+// 다음 건물이 생길 자리(공사장 크레인 위치). 하늘에 생기는 것이면 공사장을 숨깁니다.
+function nextBuildSpot() {
+  const next = cityPlan(buildings + 1);
+  const item = next.find(p => !drawn.has(p.id) || drawn.get(p.id).sig !== sigOf(p));
+  if (!item || item.kind === 'sky' || item.kind === 'grand') return null;
+  const margin = 12, lotW = (sceneWidth - margin * 2) / lots;
+  if (item.kind === 'back') return margin + (item.i + 0.5) * (sceneWidth - margin * 2) / (lots * 2);
+  return margin + (item.lot + (item.kind === 'pair' ? 1 : 0.5)) * lotW;
 }
 
 // 흔들림과 먼지는 화면 효과입니다. 기록에 쓰는 건물 수는 바꾸지 않습니다.
@@ -521,7 +747,7 @@ function collapse(node) {
     chip.style.left = left + w * r1 + 'px';
     chip.style.bottom = bottom + h * (.35 + .6 * r2) + 'px';
     chip.style.background = i % 3 ? color : INK;
-    $('scene').append(chip);   // 괴물보다 앞에 보이도록 장면 맨 위 층에 붙입니다.
+    $('world').append(chip);   // 괴물보다 앞에 보이도록 맨 위 층에 붙입니다.
     const dx = (r1 - .5) * 110, up = 24 + r2 * 46;
     chip.animate([{transform: 'translate(0, 0)'}, {transform: `translate(${dx * .55}px, ${-up}px)`, offset: .4},
       {transform: `translate(${dx}px, ${h * .45 + 30}px)`, opacity: 0}],
@@ -532,7 +758,7 @@ function collapse(node) {
     dust.className = 'dust';
     dust.style.left = left - 8 + i * (w / 2) + 'px';
     dust.style.bottom = bottom - 2 + 'px';
-    $('scene').append(dust);
+    $('world').append(dust);
     dust.animate([{opacity: 0, transform: 'scale(.5)'}, {opacity: 1, transform: 'scale(1)', offset: .25},
       {opacity: 0, transform: 'translateY(-20px) scale(1.7)'}],
       {duration: 800, delay: 180 + i * 70, easing: 'steps(5, end)', fill: 'backwards'}).finished.then(() => dust.remove());
@@ -541,12 +767,11 @@ function collapse(node) {
 
 // 괴물이 서야 할 자리: 앞발 끝(그림 왼쪽 5칸)이 건물 가운데쯤에 닿게 섭니다. 늘 땅 위에 섭니다.
 let walkTimer;
-function aimMonster(number, width) {
+function aimMonster(node) {
   const monster = $('monster');
-  const node = visibleLots.get(number);
   const u = monster.offsetWidth / 48;
-  const {x} = lotPosition(Math.max(1, number));
-  const target = Math.max(0, Math.min(x + (width || (node ? node.offsetWidth : 32)) * .55 - 5 * u, sceneWidth - monster.offsetWidth - 6));
+  const x = node && node.isConnected ? parseFloat(node.style.left) + node.offsetWidth * .55 : 40;
+  const target = Math.max(0, Math.min(x - 5 * u, sceneWidth - monster.offsetWidth - 6));
   const from = parseFloat(monster.style.left) || 0;
   monster.style.bottom = '32px';
   if (Math.abs(target - from) < 2) return 0;
@@ -560,10 +785,11 @@ function aimMonster(number, width) {
   return 650;
 }
 
-// 내려치기: 걸어가기 → 팔을 뒤로 젖히기 → 내려치기 → 맞는 순간 화면이 흔들리고 건물이 무너짐
-function strike(node, number) {
+// 내려치기: 걸어가기 → 팔을 뒤로 젖히기 → 내려치기 → 맞는 순간 화면이 흔들리고 건물이 무너짐.
+// 무너진 자리에는 한 단계 낮은 건물이 다시 올라옵니다(then).
+function strike(node, then) {
   const monster = $('monster');
-  const walk = aimMonster(number, node.offsetWidth);
+  const walk = aimMonster(node);
   const hit = walk + 240;
   strikeUntil = performance.now() + hit + 500;
   effect(monster.querySelector('.beast'), [{transform: 'none'}, {transform: 'translate(2px, 0) rotate(5deg)', offset: .5},
@@ -574,6 +800,7 @@ function strike(node, number) {
     effect($('scene'), [{transform: 'translate(0, 0)'}, {transform: 'translate(-4px, 3px)'}, {transform: 'translate(3px, -2px)'},
       {transform: 'translate(-2px, 1px)'}, {transform: 'translate(0, 0)'}], 260);
     collapse(node);
+    setTimeout(then, reducedMotion.matches ? 0 : 750);
   }, reducedMotion.matches ? 0 : hit);
 }
 
@@ -610,50 +837,61 @@ function renderBuildings() {
   const scene = $('scene');
   // 다른 화면에서 공부하는 동안에도 마지막 장면 너비로 도시를 계산합니다.
   const width = scene.clientWidth || sceneWidth;
-  const layoutChanged = width !== sceneWidth || columns === 0;
+  const layoutChanged = width !== sceneWidth || lots === 0;
   sceneWidth = width;
-  columns = Math.max(1, Math.floor((width - 112) / 40));
+  lots = width < 520 ? 4 : 6;
   const previous = drawnBuildings;
-  const changed = previous !== buildings;
-  if (changed || layoutChanged) {
+  if (previous !== buildings || layoutChanged) {
     paintEra(buildings);
-    const wanted = new Set();
-    for (let n = 1; n <= Math.min(buildings, columns * 2); n++) wanted.add(n);
-    for (let n = Math.max(columns * 2 + 1, buildings - columns + 1); n <= buildings; n++) wanted.add(n);
-    for (const [n, node] of visibleLots) {
-      if (wanted.has(n)) continue;
-      visibleLots.delete(n);
-      if ((loud || scene.classList.contains('noisy')) && n === previous && previous === buildings + 1 && !layoutChanged) {
-        strike(node, n);
-      } else node.remove();
+    const plan = cityPlan(buildings);
+    const growing = !layoutChanged && buildings > previous;
+    const attacked = !layoutChanged && buildings === previous - 1 && (loud || scene.classList.contains('noisy'));
+    // 1) 바뀐 것 치우기: 괴물에게 맞은 건물은 내려쳐서 무너뜨리고, 나머지는 조용히 없앱니다.
+    const struck = [];
+    for (const [id, d] of drawn) {
+      const item = plan.find(p => p.id === id);
+      if (item && !layoutChanged && sigOf(item) === d.sig) continue;
+      drawn.delete(id);
+      if (attacked && !struck.length) struck.push(d.node);
+      else d.node.remove();
     }
-    for (const n of wanted) {
-      let node = visibleLots.get(n);
-      if (!node) {
-        node = makeBuilding(n);
-        if (n === buildings && n > previous && !reducedMotion.matches) node.classList.add('rising');
-        visibleLots.set(n, node);
-        $('buildings').append(node);
-      }
-      placeLot(node, n);
+    // 2) 새로 생기거나 단계가 바뀐 것 그리기
+    const fresh = [];
+    for (const item of plan) {
+      if (drawn.has(item.id)) { placeItem(drawn.get(item.id).node, item); continue; }
+      const node = makeItem(item);
+      $('buildings').append(node);
+      placeItem(node, item);
+      drawn.set(item.id, { node, sig: sigOf(item) });
+      fresh.push([node, item]);
     }
+    if (struck.length) {
+      // 무너진 뒤에 낮은 단계 건물이 다시 솟습니다.
+      fresh.forEach(([node]) => node.classList.add('pending'));
+      strike(struck[0], () => fresh.forEach(([node]) => { node.classList.remove('pending'); if (!reducedMotion.matches) node.classList.add('rising'); }));
+    } else if (growing && !reducedMotion.matches) {
+      // 한꺼번에 여러 채가 생기면(오랜만에 열었을 때 등) 마지막 것만 크게 보여 줍니다.
+      fresh.forEach(([node, item], i) => announceBuild(node, item, i < fresh.length - 1));
+    }
+    if (growing && fresh.length) lastBuilt = fresh[fresh.length - 1][0];
     const reward = rewards.filter(([n]) => previous < n && buildings >= n).pop();
     if (buildings === 0 || buildings < previous) $('cityToast').textContent = '';
-    if (reward) {
-      $('cityToast').textContent = reward[1];
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { $('cityToast').textContent = ''; }, 2400);
-    }
+    if (reward && !struck.length) showToast(reward[1]);
     for (const [n] of rewards) scene.classList.toggle('level-' + n, buildings >= n);
     drawnBuildings = buildings;
     setPixel('buildingCount', String(buildings));
     $('sceneCaption').textContent = buildings ? `차곡차곡 자라는 중 · 건물 ${buildings}채` : '첫 번째 건물을 기다리고 있어요';
   }
-  if (performance.now() >= strikeUntil) aimMonster(buildings);
+  if (performance.now() >= strikeUntil) {
+    const front = [...drawn.values()].map(d => d.node).filter(n => n.classList.contains('lot') || n.classList.contains('pair'));
+    aimMonster(lastBuilt && lastBuilt.isConnected && !lastBuilt.classList.contains('sky') ? lastBuilt : front[front.length - 1]);
+  }
   const site = $('worksite');
-  site.hidden = !running || loud;
+  const spot = running && !loud ? nextBuildSpot() : null;
+  site.hidden = spot === null;
   if (!site.hidden) {
-    placeLot(site, buildings + 1);
+    site.style.left = spot - 14 + 'px';
+    site.style.bottom = '36px';
     site.style.setProperty('--built', 0.18 + 0.82 * quietTime / level.grow);
   }
 }
@@ -866,8 +1104,9 @@ $('startButton').addEventListener('click', async () => {
     loud = false;
     citySeed = Math.random();
     $('buildings').replaceChildren();
-    visibleLots.clear();
-    columns = 0;
+    drawn.clear();
+    lots = 0;
+    lastBuilt = null;
     drawnBuildings = 0;
     strikeUntil = 0;
     clearTimeout(toastTimer);
