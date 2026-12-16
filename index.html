@@ -42,6 +42,7 @@
           <div id="buildings" class="buildings" aria-hidden="true"></div>
           <div id="worksite" class="worksite" hidden aria-hidden="true"><i></i></div>
           <div id="street" class="street" aria-hidden="true"></div>
+          <div id="people" class="people" aria-hidden="true"></div>
           <div class="ground" aria-hidden="true"></div>
           </div>
           <div id="cityToast" class="city-toast" role="status"></div>
@@ -64,7 +65,7 @@
         <p class="notice" id="notice" role="status">마이크는 소리의 크기만 확인해요. 소리는 녹음하거나 저장하지 않아요.</p>
         <!-- 자주 바꾸지 않는 설정은 필요할 때 펼칩니다. -->
         <details id="citySettings" class="city-settings">
-          <summary>집중 설정 <small>할 일 · 난이도 · 괴물</small></summary>
+          <summary>집중 설정 <small>할 일 · 난이도 · 민감도 · 소음 · 효과음 · 새 도시 · 출현표</small></summary>
         <!-- 지금 하는 일: 고르면 그 할 일에 집중 시간이 쌓입니다. -->
         <label class="task-row"><span class="level-label">지금 하는 일</span>
           <select id="taskSelect"><option value="">고르지 않음</option></select>
@@ -77,10 +78,39 @@
           <p id="levelHint" class="level-hint"></p>
         </div>
 
-<section class="picker" aria-label="괴물 고르기">
-        <div class="card-head"><h2>찾아올 괴물</h2><span id="monsterName" class="pick-now">공룡</span></div>
-        <p class="card-sub">시끄러워지면 이 괴물이 도시에 쳐들어와요.</p>
-        <div id="monsterPicker" class="pick-grid" role="radiogroup" aria-label="괴물 종류"></div>
+        <!-- 민감도: 내 마이크에 맞게 '시끄럽다' 기준을 올리고 내립니다. -->
+        <div class="noise-row">
+          <label class="level-label" for="sensitivity">민감도</label>
+          <div class="sens-control"><span class="sens-end">둔감</span><input id="sensitivity" type="range" min="0" max="4" step="1" value="2"><span class="sens-end">예민</span><strong id="sensitivityName">보통</strong></div>
+          <p id="sensitivityHint" class="level-hint"></p>
+        </div>
+
+        <!-- 주변 소음 맞추기: 우리 방의 평소 소리 크기를 3초 재서 '시끄럽다' 기준에 더합니다. -->
+        <div class="noise-row">
+          <span class="level-label">주변 소음 맞추기</span>
+          <div class="noise-actions"><button id="calibrateButton" type="button" class="secondary">3초 측정하기</button><button id="calibrateReset" type="button" class="text-button">기본값으로 되돌리기</button></div>
+          <p id="calibrateStatus" class="level-hint" role="status"></p>
+        </div>
+
+        <!-- 효과음: 건물 완공·무너짐·타이머 종료 때 8비트 소리. 끄면 어떤 소리도 나지 않아요. -->
+        <div class="noise-row">
+          <span class="level-label">효과음</span>
+          <div class="noise-actions"><button id="sfxToggle" type="button" class="secondary sfx-toggle" aria-pressed="true">효과음 켜짐</button></div>
+          <p id="sfxHint" class="level-hint"></p>
+        </div>
+
+        <!-- 새 도시: 지금 키우던 도시를 지우고 0채부터 다시 시작합니다. 집중하는 동안에는 누를 수 없어요. -->
+        <div class="noise-row">
+          <span class="level-label">새 도시</span>
+          <div class="noise-actions"><button id="newCityButton" type="button" class="secondary">새 도시로 시작</button></div>
+          <p class="level-hint">지금 도시를 지우고 고대 시대 0채부터 다시 키워요. 기록·리포트·도감은 그대로 남아요.</p>
+        </div>
+
+<!-- 괴물 출현표: 시끄러울 때 등급 확률대로 괴물이 뽑혀요. 못 만난 괴물은 ???로 가려 둡니다. -->
+<section class="picker" aria-label="괴물 출현표">
+        <div class="card-head"><h2>괴물 출현표</h2><span id="monsterName" class="pick-now">발견 0 / 12</span></div>
+        <p class="card-sub">시끄러워지면 이 확률대로 괴물이 쳐들어와요. 처음 만나면 정체가 공개돼요.</p>
+        <div id="monsterPicker" class="odds"></div>
       </section>
         </details>
       </section>
@@ -147,8 +177,15 @@
         <div id="dexEras" class="dex-grid eras"></div>
         <h3 class="dex-title">만난 괴물</h3>
         <div id="dexMonsters" class="dex-grid monsters"></div>
+        <!-- 완공한 건축물: 대표 건물, 합체 요새, 하늘섬 왕궁, 비행선을 처음 완공하면 열려요. -->
+        <h3 class="dex-title">완공한 건축물</h3>
+        <div id="dexBuildings" class="dex-grid builds"></div>
+        <h3 class="dex-title">주민</h3>
+        <div id="dexPeople" class="dex-grid monsters"></div>
         <h3 class="dex-title">배지</h3>
         <div id="dexBadges" class="dex-grid badges"></div>
+        <h3 class="dex-title">이스터에그</h3>
+        <div id="dexEggs" class="dex-grid badges"></div>
       </section>
 <section data-view="records" hidden id="records" class="card history" aria-label="도시 기록">
         <div class="card-head"><div><h2>도시 기록</h2><p class="card-sub">집중을 마치면 그날의 도시가 여기에 남아요.</p></div><button id="clearHistory" class="text-button" type="button">기록 지우기</button></div>

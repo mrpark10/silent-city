@@ -1,8 +1,9 @@
 // 소리 데이터는 크기만 계산하고, 기록에는 시간과 건물 수만 저장합니다.
 const $ = (id) => document.getElementById(id);
 const storageKey = 'quiet-city-history';
-// 소리 크기(RMS) 기준입니다. 낮추면 작은 소리에도 괴물이 깨어납니다.
-const LOUD_THRESHOLD = 0.04;
+// 소리 크기(RMS) 기본 기준입니다. 낮추면 작은 소리에도 괴물이 깨어납니다.
+// (0.04는 노트북 마이크에서 평소 목소리가 잘 안 넘어서 0.02로 낮췄어요.)
+const LOUD_THRESHOLD = 0.02;
 const SAMPLE_MS = 200;
 // 난이도: grow초 조용하면 1채가 생기고, 시끄러운 hit초마다 1채가 무너집니다.
 // ear가 작을수록 작은 소리에도 괴물이 깨고, confirm초만큼 이어진 소리부터 괴물로 칩니다.
@@ -18,7 +19,35 @@ let levelKind = 'normal';
 try { if (LEVELS[localStorage.getItem(levelKey)]) levelKind = localStorage.getItem(levelKey); } catch { /* 보통으로 시작합니다. */ }
 let level = LEVELS[levelKind];
 // 지금 난이도에서 '시끄럽다'고 보는 소리 크기입니다.
-const threshold = () => LOUD_THRESHOLD * level.ear;
+// 주변 소음 보정값: '3초 측정하기'로 잰 우리 방의 평소 소리 크기(RMS)입니다. 0이면 보정하지 않아요.
+// 효과음 켜기/끄기: localStorage에 기억합니다. 처음엔 켜져 있어요.
+const sfxKey = 'quiet-city-sfx';
+let sfxOn = true;
+try { sfxOn = localStorage.getItem(sfxKey) !== 'off'; } catch { /* 기본값(켜짐)으로 시작해요. */ }
+const ambientKey = 'quiet-city-ambient';
+const AMBIENT_MAX = 0.1;   // 측정 중 큰 소리가 섞여도 괴물이 영영 안 오지 않게 막는 상한
+let ambient = 0;
+try {
+  const saved = Number(localStorage.getItem(ambientKey));
+  if (Number.isFinite(saved) && saved > 0) ambient = Math.min(saved, AMBIENT_MAX);
+} catch { /* 보정 없이 시작합니다. */ }
+// 지금 난이도에서 '시끄럽다'고 보는 소리 크기 = 우리 방 평소 소리 + 기본 기준 × 난이도 배율
+// 민감도: 내 마이크에 맞게 기준을 올리고 내립니다. 배율이 작을수록 작은 소리에도 괴물이 와요.
+const SENSITIVITY = [
+  { name: '매우 둔감', mul: 2 },
+  { name: '둔감', mul: 1.4 },
+  { name: '보통', mul: 1 },
+  { name: '예민', mul: 0.7 },
+  { name: '매우 예민', mul: 0.45 }
+];
+const sensitivityKey = 'quiet-city-sensitivity';
+let sensitivity = 2;   // SENSITIVITY의 번호(0~4). 처음엔 '보통'
+try {
+  const saved = Number(localStorage.getItem(sensitivityKey));
+  if (localStorage.getItem(sensitivityKey) !== null && Number.isInteger(saved) && saved >= 0 && saved < SENSITIVITY.length) sensitivity = saved;
+} catch { /* 보통으로 시작해요. */ }
+// '시끄럽다' 기준 = 우리 방 평소 소리 + 기본 기준 × 난이도 배율 × 민감도 배율
+const threshold = () => ambient + LOUD_THRESHOLD * level.ear * SENSITIVITY[sensitivity].mul;
 const HISTORY_LIMIT = 200; // 리포트 계산용으로 넉넉히 보관하고, 목록은 페이지로 나누어 보여 줍니다.
 let interval, track, sessionDate, startedAt, lastSave, average, loud, loudSince;
 // 같은 세션과 자리 번호로 항상 같은 건물 모양을 고릅니다.
@@ -32,6 +61,29 @@ const rewards = [[5, '길가에 나무와 가로등이 생겼어요!'], [10, '�
   [15, '거리에 이웃들이 찾아왔어요!'], [20, '도시의 첫 야경이에요!']];
 let stream, audioContext, analyser, samples, animation;
 let running = false, starting = false, buildings = 0, elapsed = 0, quietTime = 0, loudTime = 0, lastTime = 0;
+
+// ── 도시 이어짓기 ──
+// 지금 키우는 도시의 건물 수와 모양 시드(citySeed)를 저장해 두고, 다시 열면 그 도시를 그대로 보여 줍니다.
+// (기록·리포트는 따로 저장되므로 이 값과 상관없이 그대로 남아요.)
+const cityKey = 'quiet-city-current';
+function readCity() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(cityKey));
+    if (saved && Number.isInteger(saved.buildings) && saved.buildings >= 0 && Number.isFinite(saved.citySeed)) return saved;
+  } catch { /* 저장된 도시가 없거나 망가졌으면 새 도시로 시작합니다. */ }
+  return null;
+}
+function saveCity() {
+  try { localStorage.setItem(cityKey, JSON.stringify({ buildings, citySeed, citizens, savedAt: new Date().toISOString() })); }
+  catch { /* 저장 공간을 못 쓰면 이번 화면에서만 기억합니다. */ }
+}
+let citizens = [];   // 도시에 이사 온 주민 종류(최대 12명). 어떤 종류인지는 아래 주민 목록에서 확인해요.
+const savedCity = readCity();
+if (savedCity) {
+  buildings = savedCity.buildings;
+  citySeed = savedCity.citySeed;
+  if (Array.isArray(savedCity.citizens)) citizens = savedCity.citizens.filter(k => typeof k === 'string').slice(-12);
+}
 
 // ── 픽셀 그림 도구 ───────────────────────────────────────────
 // 모든 그림은 작은 네모(픽셀)를 모아 SVG로 만듭니다. SVG 안의 1칸이 화면에서 픽셀 하나가 됩니다.
@@ -151,7 +203,7 @@ function cuteEyes(lx, rx, y, s, iris) {
 
 const monsters = {
   dino: {
-    name: '공룡', line: '쿵쿵 뛰어다니는 아기 티라노', face: '0 1 32 28',
+    name: '공룡', line: '쿵쿵 뛰어다니는 아기 티라노', face: '0 1 32 28', rarity: 'common',
     draw() {
       const G = '#5cc463', D = '#3f9a4a', P = '#ffa53d';
       return {
@@ -173,7 +225,7 @@ const monsters = {
     }
   },
   kaiju: {
-    name: '괴수왕', line: '등지느러미가 빛나는 바다 괴수', face: '0 1 30 24',
+    name: '괴수왕', line: '등지느러미가 빛나는 바다 괴수', face: '0 1 30 24', rarity: 'epic',
     draw() {
       const K = '#4f6079', D = '#38465c';
       return {
@@ -198,7 +250,7 @@ const monsters = {
     }
   },
   demon: {
-    name: '마왕', line: '높은 망토 깃을 세운 꼬마 마왕', face: '0 0 32 27',
+    name: '마왕', line: '높은 망토 깃을 세운 꼬마 마왕', face: '0 0 32 27', rarity: 'legendary',
     draw() {
       const SKIN = '#3b4266', CAPE = '#1f2233', RED = '#d0343f';
       return {
@@ -222,7 +274,7 @@ const monsters = {
     }
   },
   god: {
-    name: '신', line: '번개 지팡이를 든 수염 신', face: '1 0 30 30',
+    name: '신', line: '번개 지팡이를 든 수염 신', face: '1 0 30 30', rarity: 'mythic',
     draw() {
       const SKIN = '#ffd9b5', ROBE = '#fff6dc', WHITE = '#ffffff';
       let sash = '';
@@ -247,13 +299,189 @@ const monsters = {
           figure([[6, 25, 6, 5, SKIN, 1]])
       };
     }
+  },
+  // ── 새 괴물들 (모두 왼쪽을 보고, 왼손(paw)으로 건물을 칩니다) ──
+  slime: {
+    name: '슬라임', line: '뭐든 삼키는 말랑 젤리', face: '2 6 42 36', rarity: 'common',
+    draw() {
+      const G = '#5fd38a';
+      return {
+        body: figure([[4, 18, 40, 25, G, 10], [10, 9, 28, 13, G, 6]]) + blob(11, 13, 9, 4, '#c4f7da', 2) + blob(33, 30, 5, 3, '#c4f7da', 1) +
+          rect(8, 41, 4, 2, '#3fae68') + rect(36, 41, 4, 2, '#3fae68') + rect(13, 29, 3, 1, PINK) + rect(30, 29, 3, 1, PINK),
+        eyes: cuteEyes(14, 26, 20, 7),
+        mouth: rect(19, 31, 9, 2, '#1f5a3a') + rect(18, 30, 1, 1, '#1f5a3a') + rect(28, 30, 1, 1, '#1f5a3a'),
+        paw: figure([[1, 27, 8, 6, G, 2]])
+      };
+    }
+  },
+  // 유령: 둥근 머리 + 곧은 몸 + 물결 자락
+  ghost: {
+    name: '유령', line: '밤마다 수학 문제를 묻는 유령', face: '4 2 38 34', rarity: 'common',
+    draw() {
+      const W = '#f4f6ff';
+      const hem = [];
+      for (let x = 8; x < 38; x += 6) hem.push([x, 38, 4, 4, W, 1]);
+      return {
+        body: `<g opacity=".92">${figure([...hem, [8, 16, 30, 24, W], [8, 4, 30, 22, W, 9]]) + blob(12, 8, 7, 4, '#ffffff', 2) + rect(12, 22, 3, 1, PINK) + rect(31, 22, 3, 1, PINK)}</g>`,
+        eyes: cuteEyes(14, 25, 14, 7),
+        mouth: blob(20, 24, 6, 5, '#3a3550', 2),
+        paw: figure([[2, 22, 8, 5, W, 2]])
+      };
+    }
+  },
+  goblin: {
+    name: '고블린', line: '몽둥이를 든 장난꾸러기', face: '0 4 38 26', rarity: 'rare',
+    draw() {
+      const G = '#7fbf4a';
+      return {
+        body: figure([[1, 12, 8, 5, G], [0, 9, 4, 4, G], [28, 12, 8, 5, G], [33, 9, 4, 4, G], [12, 24, 20, 14, '#8a5a3a', 3],
+          [14, 36, 6, 7, G, 1], [24, 36, 6, 7, G, 1], [6, 6, 24, 20, G, 6]]) +
+          rect(12, 31, 20, 2, '#5b3a29') + rect(20, 31, 3, 2, GOLD) + rect(9, 21, 3, 1, PINK) + rect(25, 21, 3, 1, PINK) + rect(14, 7, 3, 1, '#5e9a36'),
+        eyes: cuteEyes(10, 20, 11, 6, '#ffd23f'),
+        mouth: rect(13, 21, 10, 2, '#3a2420') + rect(15, 21, 1, 1, BONE) + rect(20, 21, 1, 1, BONE),
+        paw: figure([[1, 8, 4, 17, '#a0663c', 1], [4, 24, 8, 4, G, 1]]) + rect(1, 9, 1, 3, '#7a4a2a')   // 나무 몽둥이
+      };
+    }
+  },
+  robot: {
+    name: '로봇', line: '숙제를 대신 하다 고장 난 로봇', face: '2 0 34 26', rarity: 'rare',
+    draw() {
+      const M = '#b8c4d4', M2 = '#9aa7ba';
+      return {
+        body: figure([[18, 1, 2, 5, INK], [15, 0, 8, 3, '#ef5a43', 1], [10, 24, 26, 14, M2, 2], [13, 36, 7, 7, M2], [26, 36, 7, 7, M2], [6, 6, 26, 18, M, 3]]) +
+          rect(15, 27, 16, 8, '#6f7d92') + rect(17, 29, 3, 2, '.w') + rect(22, 29, 3, 2, '#ffd23f') + rect(27, 29, 2, 2, '#ef5a43') +
+          rect(9, 19, 3, 1, PINK) + rect(26, 19, 3, 1, PINK) + rect(12, 41, 9, 2, INK) + rect(25, 41, 9, 2, INK),
+        eyes: rect(10, 10, 7, 7, INK) + rect(21, 10, 7, 7, INK) + rect(12, 12, 3, 3, '#7ff0ff') + rect(23, 12, 3, 3, '#7ff0ff') + rect(11, 11, 1, 1, '#fff') + rect(22, 11, 1, 1, '#fff'),
+        mouth: rect(13, 19, 12, 3, INK) + rect(15, 20, 1, 1, M) + rect(18, 20, 1, 1, M) + rect(21, 20, 1, 1, M),
+        paw: figure([[4, 26, 8, 4, M2, 1], [1, 24, 3, 3, M], [1, 29, 3, 3, M]])
+      };
+    }
+  },
+  octopus: {
+    name: '거대 문어', line: '다리 여덟 개로 건물을 휘감는 문어', face: '4 0 38 30', rarity: 'rare',
+    draw() {
+      const C = '#e8708a';
+      return {
+        body: figure([[9, 26, 5, 14, C, 2], [16, 28, 5, 15, C, 2], [23, 28, 5, 15, C, 2], [30, 28, 5, 14, C, 2], [37, 25, 5, 13, C, 2], [8, 2, 32, 27, C, 10]]) +
+          blob(14, 5, 8, 4, '#f7a6b8', 2) + blob(31, 9, 4, 3, '#f7a6b8', 1) + rect(10, 22, 3, 1, '#ffd0dc') + rect(34, 22, 3, 1, '#ffd0dc') +
+          rect(10, 38, 2, 1, '#ffd0dc') + rect(17, 40, 2, 1, '#ffd0dc') + rect(24, 40, 2, 1, '#ffd0dc') + rect(31, 38, 2, 1, '#ffd0dc'),
+        eyes: cuteEyes(13, 26, 12, 7),
+        mouth: blob(21, 22, 5, 4, '#7a2a40', 1),
+        paw: figure([[1, 9, 4, 11, C, 2], [3, 18, 7, 4, C, 1]])
+      };
+    }
+  },
+  yeti: {
+    name: '눈사람 거인', line: '목도리를 두른 설산의 거인', face: '8 2 32 28', rarity: 'epic',
+    draw() {
+      const W = '#f4f8ff';
+      return {
+        body: figure([[14, 39, 8, 5, W, 1], [27, 39, 8, 5, W, 1], [10, 22, 30, 20, W, 8], [12, 4, 26, 21, W, 8]]) +
+          blob(16, 9, 18, 14, '#a9c9e6', 5) + rect(11, 23, 28, 3, '#ef5a43') + rect(31, 26, 4, 7, '#ef5a43') + rect(31, 32, 4, 1, '#c8323f') +
+          rect(18, 32, 3, 2, '#dfe8f5') + rect(28, 34, 3, 2, '#dfe8f5') + rect(17, 18, 3, 1, PINK) + rect(31, 18, 3, 1, PINK),
+        eyes: cuteEyes(18, 26, 11, 6),
+        mouth: rect(21, 19, 8, 2, '#2a3550') + rect(22, 19, 1, 2, BONE) + rect(27, 19, 1, 2, BONE),
+        paw: figure([[3, 25, 10, 6, W, 2]]) + rect(1, 25, 2, 1, '#8b96a8') + rect(1, 28, 2, 1, '#8b96a8')
+      };
+    }
+  },
+  dragon: {
+    name: '드래곤', line: '보물 대신 상장을 모으는 용', face: '0 0 30 26', rarity: 'legendary',
+    draw() {
+      const C = '#c8323f';
+      return {
+        body: figure([[26, 4, 18, 16, '#8f1f2b', 4], [36, 0, 9, 8, '#8f1f2b', 2], [31, 30, 13, 6, C, 2], [42, 26, 5, 6, C, 1],
+          [12, 16, 26, 22, C, 5], [14, 36, 7, 7, C, 1], [28, 36, 7, 7, C, 1], [6, 0, 3, 5, BONE], [19, 0, 3, 5, BONE], [0, 12, 7, 8, C, 2], [3, 4, 24, 18, C, 6]]) +
+          rect(30, 8, 12, 1, '#6a1520') + rect(32, 12, 10, 1, '#6a1520') + blob(15, 22, 16, 14, '#ffcf4d', 4) +
+          rect(16, 26, 14, 1, '#e8a83a') + rect(16, 30, 14, 1, '#e8a83a') + rect(5, 17, 3, 1, PINK) + rect(22, 17, 3, 1, PINK) +
+          rect(13, 42, 2, 1, BONE) + rect(17, 42, 2, 1, BONE) + rect(27, 42, 2, 1, BONE) + rect(31, 42, 2, 1, BONE),
+        eyes: cuteEyes(8, 17, 9, 6, '#ffd23f'),
+        mouth: rect(1, 17, 8, 2, '#3a0f1a') + rect(2, 17, 1, 2, BONE) + rect(7, 17, 1, 2, BONE),
+        paw: figure([[5, 25, 8, 5, C, 1]]) + rect(3, 25, 2, 1, BONE) + rect(3, 27, 2, 1, BONE) + rect(3, 29, 2, 1, BONE)
+      };
+    }
+  },
+  alien: {
+    name: '외계 황제', line: '비행접시를 탄 은하의 황제', face: '8 0 32 28', rarity: 'mythic',
+    draw() {
+      const S = '#b8c4d4', A = '#7fe08a';
+      let lights = '';
+      for (let x = 7; x < 42; x += 6) lights += rect(x, 30, 3, 2, '.fin');
+      return {
+        body: figure([[2, 26, 44, 8, S, 4], [10, 32, 28, 6, '#8b96a8', 2]]) + lights + rect(20, 38, 8, 4, '.fin') +
+          `<g opacity=".55">${blob(11, 4, 26, 26, '#bfefff', 10)}</g>` +
+          figure([[15, 8, 18, 18, A, 7]]) + rect(16, 7, 16, 2, GOLD) + rect(16, 5, 2, 2, GOLD) + rect(23, 4, 2, 3, GOLD) + rect(30, 5, 2, 2, GOLD) +
+          rect(16, 20, 3, 1, PINK) + rect(29, 20, 3, 1, PINK),
+        eyes: cuteEyes(17, 25, 11, 6),
+        mouth: rect(22, 21, 4, 1, '#2a5a30'),
+        paw: figure([[4, 22, 9, 4, A, 1]]) + rect(0, 20, 5, 3, GOLD) + rect(0, 21, 1, 1, '#ef5a43')
+      };
+    }
+  },
+  // 비밀 괴물: 확률표에는 없어요. 어딘가를 여러 번 누르면 나타납니다.
+  cat: {
+    name: '냥냥 대왕', line: '쉿, 공부하는 척하는 고양이 왕', face: '2 0 38 30', rarity: 'secret', secret: true,
+    draw() {
+      const O = '#f2a65a';
+      return {
+        body: figure([[37, 18, 6, 20, O, 3], [10, 26, 26, 14, O, 6], [13, 38, 7, 5, O, 1], [26, 38, 7, 5, O, 1], [4, 6, 30, 22, O, 8]]) +
+          stairs(9, 9, 6, INK) + stairs(9, 8, 5, O) + stairs(29, 9, 6, INK) + stairs(29, 8, 5, O) + rect(8, 5, 2, 2, '#ffb3a0') + rect(28, 5, 2, 2, '#ffb3a0') +
+          rect(17, 7, 4, 1, '#d9843a') + rect(16, 10, 6, 1, '#d9843a') + rect(38, 24, 4, 1, '#d9843a') + rect(38, 30, 4, 1, '#d9843a') +
+          blob(12, 18, 14, 8, '#fff3e0', 3) + rect(12, 2, 14, 3, GOLD) + rect(12, 0, 2, 2, GOLD) + rect(18, 0, 2, 2, GOLD) + rect(24, 0, 2, 2, GOLD) + rect(18, 3, 2, 1, '#ef5a43') +
+          rect(1, 20, 7, 1, INK) + rect(30, 20, 7, 1, INK) + rect(7, 22, 3, 1, PINK) + rect(28, 22, 3, 1, PINK),
+        eyes: cuteEyes(10, 22, 11, 6, '#7fe08a'),
+        mouth: rect(18, 20, 2, 1, '#ff8fa3') + rect(16, 22, 2, 1, INK) + rect(20, 22, 2, 1, INK) + rect(18, 21, 2, 1, INK),
+        paw: figure([[3, 24, 8, 6, O, 2]]) + rect(4, 26, 1, 2, '#d9843a') + rect(6, 26, 1, 2, '#d9843a')
+      };
+    }
   }
+
 };
 
 // 고른 괴물을 기억합니다. 저장된 값이 이상하면 공룡으로 시작합니다.
+// ── 등급표 ──────────────────────────────────────────────────
+// 괴물·대표 건물·주민 모두 같은 5단계 등급과 확률을 씁니다. (p = 그 등급이 나올 확률 %)
+const RARITY = [
+  { key: 'common', name: '일반', p: 55 },
+  { key: 'rare', name: '희귀', p: 25 },
+  { key: 'epic', name: '영웅', p: 13 },
+  { key: 'legendary', name: '전설', p: 6 },
+  { key: 'mythic', name: '신화', p: 1 }
+];
+const rarityName = key => key === 'secret' ? '비밀' : (RARITY.find(r => r.key === key) || RARITY[0]).name;
+
+// 0~1 사이 숫자(r)로 등급을 뽑습니다. 확률을 차례로 더해 가다 r이 들어가는 칸이 그 등급이에요.
+function rollRarity(r = Math.random()) {
+  let sum = 0;
+  for (const tier of RARITY) {
+    sum += tier.p / 100;
+    if (r < sum) return tier.key;
+  }
+  return RARITY[RARITY.length - 1].key;
+}
+// 목록(list)에서 등급을 뽑고, 그 등급 안에서 하나를 고릅니다. 비밀 항목은 뽑기에서 빠져요.
+function rollFrom(list, r1 = Math.random(), r2 = Math.random()) {
+  const tier = rollRarity(r1);
+  const pool = list.filter(item => item.rarity === tier && !item.secret);
+  return pool[Math.floor(r2 * pool.length)];
+}
+// 한 항목이 실제로 나올 확률(%) = 등급 확률 ÷ 같은 등급 안의 개수
+function chanceOf(list, item) {
+  const same = list.filter(x => x.rarity === item.rarity && !x.secret).length;
+  return (RARITY.find(r => r.key === item.rarity).p / same);
+}
+
+// 시끄러울 때마다 확률로 괴물을 뽑습니다. 마지막으로 나타난 괴물은 프로필 얼굴로 기억해요.
 const monsterKey = 'quiet-city-monster';
+const monsterList = Object.entries(monsters).map(([kind, m]) => ({ kind, ...m }));
 let monsterKind = 'dino';
-try { if (monsters[localStorage.getItem(monsterKey)]) monsterKind = localStorage.getItem(monsterKey); } catch { /* 기본 괴물을 씁니다. */ }
+try { if (monsters[localStorage.getItem(monsterKey)]) monsterKind = localStorage.getItem(monsterKey); } catch { /* 기본 얼굴을 씁니다. */ }
+let secretNext = false;   // 숨은 클릭 이스터에그: 다음 괴물을 비밀 괴물로
+
+function rollMonster() {
+  if (secretNext) { secretNext = false; return 'cat'; }
+  return rollFrom(monsterList).kind;
+}
 
 function monsterParts(kind) {
   const p = monsters[kind].draw();
@@ -261,7 +489,7 @@ function monsterParts(kind) {
   return `<g class="turn"><g class="beast">${p.body}<g class="beast-eyes">${p.eyes}</g><g class="beast-mouth">${p.mouth}</g><g class="paw">${p.paw}</g></g></g>`;
 }
 
-// 얼굴 부분만 잘라 보여 주는 작은 그림(프로필, 고르기 버튼에 씁니다)
+// 얼굴 부분만 잘라 보여 주는 작은 그림(프로필, 확률표, 도감에 씁니다)
 function monsterFace(kind) {
   return `<svg class="face" viewBox="${monsters[kind].face}" shape-rendering="crispEdges" aria-hidden="true">${monsterParts(kind)}</svg>`;
 }
@@ -271,31 +499,32 @@ function drawMonster() {
   $('monster').setAttribute('aria-label', '소음 괴물: ' + monsters[monsterKind].name);
   $('avatarSmall').innerHTML = monsterFace(monsterKind);
   $('avatarBig').innerHTML = monsterFace(monsterKind);
-  $('monsterName').textContent = monsters[monsterKind].name;
 }
 
-// 괴물 고르기 버튼 네 개를 만들고, 누르면 바로 바꿔 그립니다.
+// 괴물 출현표: 등급별 확률과 괴물 칸을 보여 줍니다. 아직 만나지 않은 괴물은 검은 실루엣과 ???로 가려요.
 function drawPicker() {
   const list = $('monsterPicker');
   list.replaceChildren();
-  for (const [kind, m] of Object.entries(monsters)) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'pick';
-    button.setAttribute('role', 'radio');
-    button.setAttribute('aria-checked', String(kind === monsterKind));
-    button.innerHTML = `<span class="pick-face">${monsterFace(kind)}</span><strong></strong><small></small>`;
-    button.querySelector('strong').textContent = m.name;
-    button.querySelector('small').textContent = m.line;
-    button.addEventListener('click', () => {
-      monsterKind = kind;
-      try { localStorage.setItem(monsterKey, kind); } catch { /* 이번 화면에서만 바뀝니다. */ }
-      drawMonster();
-      drawPicker();
-      list.querySelector('[aria-checked="true"]').focus();
-    });
-    list.append(button);
+  for (const tier of RARITY) {
+    const row = document.createElement('div');
+    row.className = 'odds-row';
+    row.innerHTML = `<span class="rar rar-${tier.key}"></span><strong class="odds-p"></strong><div class="odds-list"></div>`;
+    row.querySelector('.rar').textContent = tier.name;
+    row.querySelector('.odds-p').textContent = tier.p + '%';
+    for (const m of monsterList.filter(x => x.rarity === tier.key && !x.secret)) {
+      const met = Boolean(dex.monsters[m.kind]);
+      const cell = document.createElement('div');
+      cell.className = 'odds-cell' + (met ? '' : ' locked');
+      cell.innerHTML = `<span class="pick-face">${monsterFace(m.kind)}</span><span class="odds-name"></span><small></small>`;
+      cell.querySelector('.odds-name').textContent = met ? m.name : '???';
+      cell.querySelector('small').textContent = chanceOf(monsterList, m).toFixed(1).replace('.0', '') + '%';
+      cell.title = met ? m.line : '아직 만나지 못한 괴물';
+      row.querySelector('.odds-list').append(cell);
+    }
+    list.append(row);
   }
+  const open = monsterList.filter(m => !m.secret);   // 비밀 괴물은 출현표 개수에서 빼요.
+  $('monsterName').textContent = `발견 ${open.filter(m => dex.monsters[m.kind]).length} / ${open.length}`;
 }
 
 // ── 도감에 쓰는 저장 칸 ─────────────────────────────────────
@@ -308,9 +537,13 @@ let dexReady = false;      // 도감 화면을 그릴 준비가 끝났는지(파
 function readDex() {
   try {
     const saved = JSON.parse(localStorage.getItem(dexKey));
-    if (saved && typeof saved === 'object') return { eras: saved.eras || {}, monsters: saved.monsters || {}, badges: saved.badges || {} };
+    if (saved && typeof saved === 'object') {
+      const groups = ['eras', 'monsters', 'badges', 'buildings', 'people', 'golden', 'eggs'];
+      return Object.fromEntries(groups.map(g => [g, saved[g] && typeof saved[g] === 'object' ? saved[g] : {}]));
+    }
   } catch { /* 처음부터 모읍니다. */ }
-  return { eras: {}, monsters: {}, badges: {} };
+  // 시대·괴물·배지에 더해 대표 건물, 주민, 황금 괴물, 이스터에그를 모읍니다.
+  return { eras: {}, monsters: {}, badges: {}, buildings: {}, people: {}, golden: {}, eggs: {} };
 }
 const dex = readDex();
 
@@ -321,10 +554,13 @@ function unlock(group, key, label) {
   try { localStorage.setItem(dexKey, JSON.stringify(dex)); } catch { /* 이번 화면에서만 기억합니다. */ }
   if (label) showToast('도감에 등록! ' + label);
   if (dexReady) renderDex();
+  if (group === 'monsters' && dexReady) drawPicker();   // 처음 만난 괴물은 출현표에서도 정체가 공개돼요.
   return true;
 }
 
 function showToast(text) {
+  // 완공 연출 중에는 알림이 가려지니 연출이 끝난 뒤(약 2.7초 뒤)에 보여 줘요.
+  if ($('scene').classList.contains('cinema')) return void setTimeout(() => showToast(text), 2700);
   $('cityToast').textContent = text;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { $('cityToast').textContent = ''; }, 2600);
@@ -442,17 +678,40 @@ function lotRandom(number, detail) {
 //  3단계 하늘섬: 가운데 뒤로 하늘섬이 떠올라 다섯 단계에 걸쳐 왕궁이 됩니다.
 //  4단계 확장: 뒤쪽에 마을이 생기고, 하늘에 비행선이 늘어납니다.
 // 괴물이 건물을 부수면 같은 규칙으로 한 단계 뒤로 돌아갑니다.
+// 대표 건물 종류와 등급. 자리마다 확률로 하나가 정해져요(같은 도시면 늘 같은 결과).
 const LINES = [
-  { key: 'light', name: '하늘 등대', accent: '#ef5a43' },
-  { key: 'clock', name: '별빛 시계탑', accent: '#3f6fb5' },
-  { key: 'mill', name: '바람 풍차', accent: '#f2c14e' },
-  { key: 'tree', name: '거목 나무집', accent: '#4f9a5a' },
-  { key: 'ship', name: '뱃머리 여관', accent: '#2fa3b5' },
-  { key: 'magic', name: '수정 마법탑', accent: '#2b8f9a' }
+  { key: 'mill', name: '바람 풍차', accent: '#f2c14e', rarity: 'common' },
+  { key: 'tree', name: '거목 나무집', accent: '#4f9a5a', rarity: 'common' },
+  { key: 'light', name: '하늘 등대', accent: '#ef5a43', rarity: 'rare' },
+  { key: 'ship', name: '뱃머리 여관', accent: '#2fa3b5', rarity: 'rare' },
+  { key: 'clock', name: '별빛 시계탑', accent: '#3f6fb5', rarity: 'epic' },
+  { key: 'magic', name: '수정 마법탑', accent: '#2b8f9a', rarity: 'epic' },
+  { key: 'dragon', name: '용의 탑', accent: '#c8323f', rarity: 'legendary' },
+  { key: 'gold', name: '황금 성', accent: '#e0a91b', rarity: 'mythic' }
 ];
+// i번째 자리의 대표 건물: 도시 시드로 만든 고정 난수로 등급과 종류를 뽑습니다.
+function lotLine(i) {
+  return rollFrom(LINES, lotRandom(i, 9), lotRandom(i, 10));
+}
 const PAIR_NAMES = ['하늘 다리 성문', '거목 풍차 마을', '수정 항구 요새'];
 const GRAND_STAGES = ['하늘섬이 떠올랐어요', '하늘섬에 성벽이 생겼어요', '하늘섬에 탑이 솟았어요', '첨탑과 깃발이 올라갔어요', '하늘섬 왕궁 완성!'];
 const STONE = '#c9c2b4', WOOD = '#a0663c', DARKWOOD = '#7a4a2a', PLASTER = '#f1dfb8';
+// 시대별 재질: 같은 모양의 건물도 시대에 따라 흙·돌·벽돌·유리·흰 금속으로 바뀌어요.
+// stone(주 벽) · plaster(밝은 벽) · wood(나무) · dark(어두운 띠) · dome(돔 지붕) · hall(큰 홀 벽)
+const PALETTE = {
+  ancient:    { key: 'ancient', stone: '#e2bd7f', plaster: '#f1dcae', wood: '#a0663c', dark: '#7a4a2a', dome: GOLD, hall: '#e9d3a6' },
+  medieval:   { key: 'medieval', stone: STONE, plaster: PLASTER, wood: WOOD, dark: DARKWOOD, dome: GOLD, hall: '#e9e1d0' },
+  industrial: { key: 'industrial', stone: '#b5654a', plaster: '#d8c3a5', wood: '#6b4a3a', dark: '#3a2a20', dome: '#8b96a8', hall: '#c98a6e' },
+  modern:     { key: 'modern', stone: '#8fb8d6', plaster: '#f4f6f8', wood: '#6f7d92', dark: '#3a4458', dome: '#8fb8d6', hall: '#dfe7ef' },
+  future:     { key: 'future', stone: '#eef3f8', plaster: '#dff6ff', wood: '#9aa7ba', dark: '#2b6f7a', dome: '#7ff0ff', hall: '#eef3f8' }
+};
+let P = PALETTE.medieval;   // 지금 그리는 건물의 재질(그리기 직전에 시대에 맞춰 바꿔요)
+// 잠깐 다른 시대 재질로 그리고 원래대로 돌려놓기(도감 썸네일용)
+function withEra(key, draw) {
+  const saved = P;
+  P = PALETTE[key];
+  try { return draw(); } finally { P = saved; }
+}
 const drawn = new Map();   // 지금 장면에 있는 것: id → { node, sig }
 let lots = 0;              // 앞줄 자리 수(넓은 화면 6, 좁은 화면 4)
 let lastBuilt = null;      // 가장 최근에 지어진 건물(괴물이 노려봅니다)
@@ -462,16 +721,17 @@ const unit = () => (sceneWidth < 520 ? 3 : sceneWidth >= 760 && ($('scene').clie
 
 function cityPlan(n) {
   const plan = [];
+  const era = eras.filter(e => n >= e.from).pop().key;   // 지금 시대: 도시 전체가 이 시대 모습으로 그려져요.
   const front = Math.min(n, lots * 4);
   for (let i = 0; i < lots; i++) {
     const tier = Math.floor(front / lots) + (i < front % lots ? 1 : 0);
-    if (tier) plan.push({ id: 'lot' + i, kind: 'lot', lot: i, line: LINES[i % LINES.length], tier });
+    if (tier) plan.push({ id: 'lot' + i, kind: 'lot', lot: i, line: lotLine(i), tier });
   }
   let rest = n - lots * 4;
   const pairs = Math.floor(lots / 2);
   for (let k = 0; k < Math.min(pairs, Math.max(0, rest)); k++) {
     plan.splice(plan.findIndex(p => p.id === 'lot' + 2 * k), 2,
-      { id: 'pair' + k, kind: 'pair', lot: 2 * k, k, a: LINES[(2 * k) % 6], b: LINES[(2 * k + 1) % 6], tier: 5 });
+      { id: 'pair' + k, kind: 'pair', lot: 2 * k, k, a: lotLine(2 * k), b: lotLine(2 * k + 1), tier: 5 });
   }
   rest -= pairs;
   if (rest > 0) plan.push({ id: 'grand', kind: 'grand', tier: Math.min(5, rest) });
@@ -479,9 +739,12 @@ function cityPlan(n) {
   for (let i = 0; i < Math.min(lots * 2, Math.max(0, rest)); i++) plan.push({ id: 'back' + i, kind: 'back', i, line: LINES[(i * 5) % 6], tier: 2 });
   rest -= lots * 2;
   for (let i = 0; i < Math.min(8, Math.max(0, rest)); i++) plan.push({ id: 'sky' + i, kind: 'sky', i, line: LINES[i % 6], tier: 1 });
+  plan.forEach(item => { item.era = era; });
   return plan;
 }
-const sigOf = item => `${item.kind}-${item.tier}-${lots}`;
+// coreOf: 건물 자체(종류·단계)가 바뀌었는지 / sigOf: 시대 모습까지 포함해서 바뀌었는지
+const coreOf = item => `${item.kind}-${item.tier}-${lots}-${item.line ? item.line.key : ''}`;
+const sigOf = item => coreOf(item) + '-' + item.era;
 
 // 색을 조금 어둡게(그림자 색)
 function shade(hex, k = 0.72) {
@@ -492,10 +755,39 @@ function shade(hex, k = 0.72) {
 
 // ── 1~2단: 오두막, 2층집 ──
 function hutArt(c) {
+  if (P.key === 'ancient') return { w: 11, h: 12, art:   // 흙으로 빚은 둥근 집
+    figure([[1, 4, 9, 8, '#d9a86c', 3]]) + rect(4, 8, 3, 4, '#5b3a29') + rect(3, 6, 2, 1, '#ecc48e') + rect(1, 11, 9, 1, '#b5844f') + rect(7, 6, 1, 1, c) };
+  if (P.key === 'industrial') return { w: 11, h: 13, art:   // 굴뚝 달린 벽돌집
+    figure([[1, 7, 9, 6, '#b5654a'], [7, 1, 2, 5, '#8a4a37']]) + stairs(5, 8, 6, INK) + stairs(5, 7, 5, '#5a6270') +
+    rect(1, 9, 9, 1, '#8a4a37') + rect(1, 11, 9, 1, '#8a4a37') + rect(2, 9, 2, 2, '.w') + rect(6, 10, 2, 3, c) + rect(7, 0, 2, 1, '#d9d4c7') };
+  if (P.key === 'modern') return { w: 12, h: 12, art:   // 동네 가게
+    figure([[1, 3, 10, 9, '#f4f6f8']]) + rect(0, 2, 12, 1, '#3a4458') + rect(1, 3, 10, 2, c) + rect(2, 6, 5, 5, '.w') + rect(8, 6, 2, 6, '#8fb8d6') };
+  if (P.key === 'future') return { w: 12, h: 12, art:   // 캡슐 하우스
+    figure([[1, 3, 10, 8, '#eef3f8', 3], [5, 0, 1, 3, '#9aa7ba']]) + blob(3, 4, 6, 4, '#7ff0ff', 2) + rect(1, 9, 10, 1, '.neon') +
+    rect(2, 11, 1, 1, INK) + rect(9, 11, 1, 1, INK) + rect(5, 0, 1, 1, c) };
   return { w: 11, h: 12, art: figure([[1, 6, 9, 6, WOOD]]) + rect(8, 7, 2, 5, 'rgba(0,0,0,.18)') +
     stairs(5, 7, 7, INK) + stairs(5, 6, 6, '#e8c26a', '#c99a45') + rect(4, 9, 2, 3, c) + rect(7, 8, 2, 2, '.w') };
 }
 function houseArt(c) {
+  if (P.key === 'ancient') return { w: 14, h: 21, art:   // 평지붕 흙벽돌집 + 사다리
+    figure([[1, 10, 12, 11, '#e2bd7f'], [3, 4, 8, 6, '#e9c995']]) + rect(0, 10, 14, 1, '#8a5a3a') + rect(2, 4, 10, 1, '#8a5a3a') +
+    rect(5, 6, 2, 2, '#5b3a29') + rect(3, 13, 2, 2, '#5b3a29') + rect(9, 13, 2, 2, '#5b3a29') + rect(6, 16, 3, 5, '#5b3a29') + rect(1, 11, 12, 1, c) +
+    rect(12, 11, 1, 10, '#a0663c') + rect(12, 13, 2, 1, '#a0663c') + rect(12, 16, 2, 1, '#a0663c') };
+  if (P.key === 'industrial') {   // 굴뚝이 둘 달린 벽돌 연립주택
+    let a = figure([[1, 4, 12, 17, '#b5654a'], [2, 0, 2, 4, '#8a4a37'], [10, 0, 2, 4, '#8a4a37']]) + rect(0, 4, 14, 1, '#5a6270');
+    for (let y = 6; y < 18; y += 4) a += rect(2, y, 3, 2, '.w') + rect(9, y, 3, 2, '.w') + rect(2, y + 2, 3, 1, '#f1dfb8') + rect(9, y + 2, 3, 1, '#f1dfb8');
+    return { w: 14, h: 21, art: a + rect(6, 16, 2, 5, c) + rect(1, 12, 12, 1, '#3a2a20') };
+  }
+  if (P.key === 'modern') {   // 발코니가 있는 아파트
+    let a = figure([[1, 2, 12, 22, '#dfe7ef'], [9, 0, 3, 2, '#8b96a8']]) + rect(6, 2, 2, 22, c);
+    for (let y = 4; y < 20; y += 4) a += rect(2, y, 3, 2, '.w') + rect(9, y, 3, 2, '.w') + rect(1, y + 2, 12, 1, '#8b96a8');
+    return { w: 14, h: 24, art: a + rect(5, 20, 4, 4, '#8fb8d6') };
+  }
+  if (P.key === 'future') {   // 네온 띠가 빛나는 미래 타워 + 착륙장
+    let a = figure([[3, 4, 8, 22, '#eef3f8', 2], [0, 14, 14, 3, '#dff6ff', 1]]) + blob(4, 1, 6, 4, '#7ff0ff', 2);
+    for (let y = 7; y < 24; y += 4) a += rect(4, y, 6, 1, '.neon');
+    return { w: 14, h: 26, art: a + rect(6, 22, 2, 4, '#2b6f7a') + rect(1, 14, 2, 1, c) + rect(11, 14, 2, 1, c) };
+  }
   return { w: 14, h: 21, art: figure([[1, 14, 12, 7, STONE], [1, 7, 12, 7, PLASTER], [10, 1, 2, 5, STONE]]) +
     rect(1, 7, 12, 1, DARKWOOD) + rect(1, 13, 12, 1, DARKWOOD) + rect(4, 8, 1, 5, DARKWOOD) + rect(9, 8, 1, 5, DARKWOOD) +
     rect(2, 9, 2, 2, '.w') + rect(6, 9, 2, 2, '.w') + rect(10, 9, 2, 2, '.w') +
@@ -505,10 +797,90 @@ function houseArt(c) {
 
 // ── 3~4단: 자리마다 다른 대표 건물 (4단이 더 높고 장식이 많습니다) ──
 function signatureArt(line, tier) {
+  // 현대·미래 시대에는 대표 건물이 고층 빌딩이 되고, 원래 건물의 특징은 지붕 장식으로 남아요.
+  const r = (P.key === 'modern' || P.key === 'future') ? towerArt(line, tier) : signatureBase(line, tier);
+  if (P.key === 'future') {
+    // 미래 시대: 바닥에 네온 띠, 4단이면 꼭대기 위에 빙글 도는 홀로그램 고리
+    r.art += rect(0, r.h - 1, r.w, 1, '.neon');
+    if (tier >= 4) r.art += `<g class="holo">${rect(1, 1, r.w - 2, 1, '#7ff0ff') + rect(1, 4, r.w - 2, 1, '#7ff0ff') + rect(0, 2, 1, 2, '#7ff0ff') + rect(r.w - 1, 2, 1, 2, '#7ff0ff')}</g>`;
+  }
+  if (P.key === 'industrial') r.art += rect(0, r.h - 3, r.w, 1, '#3a2a20');   // 산업 시대: 그을음 띠
+  return r;
+}
+// 현대(유리 빌딩)·미래(흰 타워 + 네온) 대표 건물. line마다 높이·폭·실루엣과 지붕 장식(crown)이 달라요.
+// 실루엣: slim(가는 첨탑) · stack(계단식) · round(둥근 지붕) · twin(쌍둥이 타워 + 연결 다리)
+const TOWER_SHAPES = {
+  light: { h: 52, w: 14, s: 'slim' }, clock: { h: 46, w: 16, s: 'stack' }, mill: { h: 40, w: 16, s: 'round' },
+  tree: { h: 44, w: 18, s: 'stack' }, ship: { h: 38, w: 18, s: 'round' }, magic: { h: 50, w: 14, s: 'slim' },
+  dragon: { h: 54, w: 18, s: 'twin' }, gold: { h: 48, w: 16, s: 'stack' }
+};
+function towerArt(line, tier) {
+  const c = line.accent, big = tier >= 4, future = P.key === 'future', gold = line.key === 'gold';
+  const shape = TOWER_SHAPES[line.key] || TOWER_SHAPES.clock;
+  const w = shape.w, h = big ? shape.h : Math.round(shape.h * 0.72), top = big ? 12 : 8, cx = Math.floor(w / 2);
+  const main = gold ? '#f2c94c' : future ? '#eef3f8' : '#8fb8d6';       // 주 벽(미래는 흰 금속, 현대는 유리)
+  const light = gold ? '#f7dd7a' : future ? '#dff6ff' : '#a9cbe3';
+  // 1) 실루엣
+  let parts;
+  if (shape.s === 'slim') parts = [[cx - 5, h - 10, 10, 10, light, future ? 2 : 0], [cx - 3, top, 6, h - top, main, future ? 1 : 0]];
+  else if (shape.s === 'stack') parts = [[1, h - 14, w - 2, 14, main], [3, h - 26, w - 6, 12, light], [5, top, w - 10, h - 26 - top, main]];
+  else if (shape.s === 'round') parts = [[2, top + 4, w - 4, h - top - 4, main], [2, top, w - 4, 9, light, 4]];
+  else parts = [[1, top + 8, 6, h - top - 8, main], [w - 7, top, 6, h - top, main], [7, top + 14, w - 14, 3, light]];
+  let a = figure(parts);
+  // 2) 창문: 미래는 네온 띠(건물 고유 색과 하늘색이 번갈아), 현대는 가로 줄 유리창
+  const left = Math.min(...parts.map(p => p[0])) + 1, right = Math.max(...parts.map(p => p[0] + p[2])) - 1;
+  for (let y = top + 4, k = 0; y < h - 3; y += future ? 5 : 3, k++) {
+    const row = parts.filter(p => y >= p[1] + 1 && y < p[1] + p[3] - 1);
+    for (const p of row) a += rect(p[0] + 1, y, p[2] - 2, 1, future ? (k % 2 ? c : '.neon') : '.w');
+  }
+  if (!future) a += rect(left, top + 2, 1, h - top - 2, c);   // 현대: 옆면 색 띠
+  a += rect(cx - 2, h - 4, 4, 4, future ? '#2b6f7a' : '#3a4458');   // 입구
+  // 3) 지붕 장식: 원래 대표 건물의 특징
+  const k = line.key, tx = shape.s === 'twin' ? w - 4 : cx;   // 쌍둥이는 높은 쪽 타워 위에
+  if (k === 'light') a += rect(tx - 1, top - 6, 2, 6, INK) + rect(tx - 1, top - 7, 2, 1, '.beacon') +
+    (future && big ? `<g class="beam">${rect(tx + 1, top - 7, 16, 1, '#fff3b0') + rect(tx + 1, top - 6, 20, 1, '#fff3b0')}</g>` : '');
+  if (k === 'clock') a += future ? rect(cx - 3, top + 2, 6, 3, INK) + rect(cx - 2, top + 3, 4, 1, '.neon') : blob(cx - 3, top + 1, 6, 6, '#fff7ea', 2) +
+    `<g class="hands" style="transform-origin:${cx}px ${top + 4}px">${rect(cx, top + 2, 1, 2, INK) + rect(cx, top + 4, 2, 1, INK)}</g>`;
+  if (k === 'mill') a += rect(cx - 1, top - 8, 2, 8, '#dfe7ef') + `<g class="blades" style="transform-origin:${cx}px ${top - 8}px">` +
+    rect(cx - 1, top - 14, 2, 6, '#ffffff') + rect(cx - 7, top - 8, 6, 2, '#ffffff') + rect(cx + 1, top - 7, 6, 2, '#ffffff') + rect(cx - 1, top - 9, 2, 2, INK) + '</g>';
+  if (k === 'tree') a += figure([[cx - 7, top - 5, 6, 5, '#3f9a4a', 2], [cx - 1, top - 7, 7, 7, '#4f9a5a', 2]]) + blob(cx - 6, top - 4, 3, 2, '#6fcf5f', 1) +
+    (future ? `<g opacity=".55">${blob(cx - 8, top - 9, 16, 10, '#bfefff', 4)}</g>` : rect(left + 1, top + 12, 3, 1, '#62c95a') + rect(right - 3, top + 18, 3, 1, '#62c95a'));
+  if (k === 'ship') a += rect(0, top - 1, w, 2, INK) + rect(1, top - 1, w - 2, 1, future ? '#7ff0ff' : '#ffd23f') +
+    (future ? figure([[cx - 5, top - 6, 9, 4, '#eef3f8', 2]]) + rect(cx - 3, top - 6, 4, 1, '#7ff0ff') : rect(cx - 2, top - 2, 4, 1, '#ffffff'));
+  if (k === 'magic') a += `<g class="crystal">${figure([[cx - 2, top - 8, 4, 8, '#7ff0ff', 1]]) + rect(cx - 1, top - 7, 1, 3, '#ffffff')}</g>`;
+  if (k === 'dragon') { for (let y = top + 6; y < h - 6; y += 8) a += rect(w - 7, y, 6, 2, c) + rect(1, y + 4, 6, 2, c);
+    a += `<g class="crystal">${figure([[tx - 2, top - 6, 4, 6, '#ff8a3d', 2]]) + rect(tx - 1, top - 7, 2, 2, '#ffd23f')}</g>`; }
+  if (gold) a += rect(cx - 4, top - 2, 8, 2, GOLD) + rect(cx - 4, top - 4, 2, 2, GOLD) + rect(cx - 1, top - 5, 2, 3, GOLD) + rect(cx + 2, top - 4, 2, 2, GOLD) + rect(cx - 1, top - 1, 2, 1, '#ef5a43');
+  return { w, h, art: a };
+}
+
+function signatureBase(line, tier) {
   const c = line.accent, big = tier >= 4;
+  if (line.key === 'dragon') {
+    // 용의 탑(전설): 검은 돌탑을 붉은 용이 휘감고, 꼭대기 화로에 불이 타요.
+    const h = big ? 46 : 32;
+    let a = figure([[3, 10, 10, h - 10, '#4a4f60'], [1, h - 5, 14, 5, '#3a3f50']]) + rect(10, 11, 2, h - 11, 'rgba(0,0,0,.2)');
+    for (let y = 14; y < h - 6; y += 6) a += rect(7, y, 2, 3, '.lamp');
+    a += figure([[2, 6, 12, 4, '#3a3f50']]) + `<g class="crystal">${figure([[5, 1, 6, 5, '#ff8a3d', 2]]) + rect(7, 0, 2, 2, '#ffd23f')}</g>`;
+    if (big) {
+      for (let k = 0; k < 4; k++) a += rect(k % 2 ? 2 : 4, 16 + k * 7, 10, 2, c) + rect(k % 2 ? 12 : 2, 17 + k * 7, 2, 4, c);
+      a += figure([[12, 12, 5, 4, c, 1]]) + rect(16, 13, 1, 1, '#ffd23f') + rect(11, 11, 2, 2, BONE);
+    }
+    return { w: 18, h, art: a };
+  }
+  if (line.key === 'gold') {
+    // 황금 성(신화): 금빛 벽, 세 개의 첨탑, 보석, 반짝이는 깃발
+    const h = big ? 44 : 30, G = '#f2c94c', G2 = '#d4a017';
+    let a = figure([[1, h - 18, 18, 18, G], [0, h - 28, 5, 28, G], [15, h - 28, 5, 28, G], [7, h - 34, 6, 22, G]]) +
+      rect(1, h - 18, 18, 1, G2) + blob(7, h - 8, 6, 8, '#7a4a2a', 2) + rect(3, h - 22, 2, 3, '.w') + rect(16, h - 22, 2, 3, '.w') + rect(9, h - 28, 2, 3, '.w') +
+      stairs(2, h - 28, 4, INK) + stairs(2, h - 29, 3, '#ef5a43') + stairs(17, h - 28, 4, INK) + stairs(17, h - 29, 3, '#ef5a43') +
+      stairs(10, h - 34, 6, INK) + stairs(10, h - 35, 5, '#3f6fb5') + rect(9, h - 15, 2, 2, '#7ff0ff') + rect(4, h - 13, 2, 2, '#ef5a43') + rect(14, h - 13, 2, 2, '#62c95a');
+    if (big) a += rect(10, h - 44, 1, 5, INK) + `<g class="flag">${rect(11, h - 44, 4, 2, '#ef5a43')}</g>` + `<g class="crystal">${rect(1, 2, 1, 1, '#fff6c8') + rect(18, 5, 1, 1, '#fff6c8') + rect(4, 9, 1, 1, '#fff6c8')}</g>`;
+    return { w: 20, h, art: a };
+  }
   if (line.key === 'light') {
     const h = big ? 42 : 30;
-    let a = figure([[4, 10, 6, 8, '#fff7ea'], [3, 18, 8, 8, '#fff7ea'], [2, 26, 10, h - 31, '#fff7ea'], [1, h - 5, 12, 5, STONE], [4, 4, 6, 5, '#ffe9a8']]);
+    let a = figure([[4, 10, 6, 8, '#fff7ea'], [3, 18, 8, 8, '#fff7ea'], [2, 26, 10, h - 31, '#fff7ea'], [1, h - 5, 12, 5, P.stone], [4, 4, 6, 5, '#ffe9a8']]);
     for (let y = 12; y < h - 6; y += 6) a += rect(y < 18 ? 4 : y < 26 ? 3 : 2, y, y < 18 ? 6 : y < 26 ? 8 : 10, 3, c);
     a += rect(3, 9, 8, 1, INK) + rect(6, 5, 2, 3, '.lamp') + stairs(7, 4, 4, INK) + stairs(7, 3, 3, c) + rect(6, h - 4, 2, 4, '#5b3a29');
     if (big) a += `<g class="beam">${rect(10, 5, 14, 1, '#fff3b0') + rect(10, 6, 18, 1, '#fff3b0') + rect(10, 7, 14, 1, '#fff3b0')}</g>`;
@@ -516,33 +888,33 @@ function signatureArt(line, tier) {
   }
   if (line.key === 'clock') {
     const h = big ? 44 : 30;
-    let a = figure([[2, 10, 10, h - 10, STONE]]) + rect(9, 11, 2, h - 11, 'rgba(0,0,0,.15)') +
+    let a = figure([[2, 10, 10, h - 10, P.stone]]) + rect(9, 11, 2, h - 11, 'rgba(0,0,0,.15)') +
       stairs(7, 11, 9, INK) + stairs(7, 10, 8, c, shade(c)) + rect(7, 0, 1, 3, GOLD) +
       blob(3, 13, 8, 8, INK, 2) + blob(4, 14, 6, 6, '#fff7ea', 2) +
       `<g class="hands" style="transform-origin:7.5px 17.5px">${rect(7, 15, 1, 3, INK) + rect(7, 17, 3, 1, INK)}</g>`;
     for (let y = 24; y < h - 6; y += 6) a += rect(6, y, 2, 3, '.w');
-    if (big) a += rect(1, 22, 12, 2, DARKWOOD) + rect(1, 21, 1, 1, DARKWOOD) + rect(12, 21, 1, 1, DARKWOOD) + rect(5, h - 6, 4, 6, '#5b3a29') + rect(6, 1, 3, 1, GOLD);
+    if (big) a += rect(1, 22, 12, 2, P.dark) + rect(1, 21, 1, 1, P.dark) + rect(12, 21, 1, 1, P.dark) + rect(5, h - 6, 4, 6, '#5b3a29') + rect(6, 1, 3, 1, GOLD);
     return { w: 14, h, art: a };
   }
   if (line.key === 'mill') {
     const h = big ? 40 : 30, len = big ? 9 : 6;
     const blade = figure([[7, 11 - len, 2, len - 1, '#fff7ea'], [7, 13, 2, len - 1, '#fff7ea'], [9 - len - 1, 11, len - 1, 2, '#fff7ea'], [10, 11, len - 1, 2, '#fff7ea']]);
-    const a = figure([[5, 13, 6, 8, WOOD], [4, 21, 8, h - 21, PLASTER]]) + stairs(8, 14, 5, INK) + stairs(8, 13, 4, c, shade(c)) +
-      rect(7, 26, 2, 2, '.w') + rect(6, h - 5, 4, 5, '#5b3a29') + rect(4, 21, 8, 1, DARKWOOD) +
+    const a = figure([[5, 13, 6, 8, P.wood], [4, 21, 8, h - 21, P.plaster]]) + stairs(8, 14, 5, INK) + stairs(8, 13, 4, c, shade(c)) +
+      rect(7, 26, 2, 2, '.w') + rect(6, h - 5, 4, 5, '#5b3a29') + rect(4, 21, 8, 1, P.dark) +
       `<g class="blades" style="transform-origin:8px 12px">${blade}${rect(7, 11, 2, 2, INK)}</g>`;
     return { w: 16, h, art: a };
   }
   if (line.key === 'tree') {
     const h = big ? 44 : 30, G = '#3f9a4a';
-    let a = figure([[7, 12, 4, h - 12, DARKWOOD], [5, h - 3, 8, 3, DARKWOOD], [0, 4, 18, 11, G, 3], [3, 0, 12, 7, G, 3]]) +
+    let a = figure([[7, 12, 4, h - 12, P.dark], [5, h - 3, 8, 3, P.dark], [0, 4, 18, 11, G, 3], [3, 0, 12, 7, G, 3]]) +
       blob(2, 5, 6, 3, '#6fcf5f', 1) + blob(9, 1, 5, 3, '#6fcf5f', 1) + rect(10, 18, 1, h - 21, '#c99a45');
     for (let y = 19; y < h - 3; y += 3) a += rect(9, y, 3, 1, '#c99a45');
-    if (big) a += figure([[5, 8, 8, 5, WOOD]]) + stairs(9, 9, 4, INK) + stairs(9, 8, 3, '#c8473b') + rect(7, 10, 2, 2, '.w') + rect(12, 16, 2, 2, '.lamp');
+    if (big) a += figure([[5, 8, 8, 5, P.wood]]) + stairs(9, 9, 4, INK) + stairs(9, 8, 3, '#c8473b') + rect(7, 10, 2, 2, '.w') + rect(12, 16, 2, 2, '.lamp');
     return { w: 18, h, art: a };
   }
   if (line.key === 'ship') {
     const h = big ? 40 : 30;
-    let a = figure([[0, h - 9, 18, 5, '#8a5a3a'], [2, h - 4, 14, 4, '#8a5a3a'], [3, h - 16, 12, 7, PLASTER]]) +
+    let a = figure([[0, h - 9, 18, 5, '#8a5a3a'], [2, h - 4, 14, 4, '#8a5a3a'], [3, h - 16, 12, 7, P.plaster]]) +
       rect(0, h - 7, 18, 1, c) + rect(5, h - 14, 2, 2, '.w') + rect(9, h - 14, 2, 2, '.w') + rect(13, h - 14, 1, 2, '.w') + stairs(9, h - 15, 7, INK) + stairs(9, h - 16, 6, c, shade(c));
     if (big) a += rect(9, 2, 1, h - 21, INK) + figure([[4, 5, 10, 9, '#fff7ea', 1]]) + rect(4, 9, 10, 1, c) + `<g class="flag">${rect(10, 2, 4, 2, c)}</g>`;
     return { w: 18, h, art: a };
@@ -562,8 +934,8 @@ function signatureArt(line, tier) {
 function pairArt(item) {
   const A = signatureArt(item.a, 4), B = signatureArt(item.b, 4);
   const w = 46, h = 50;
-  const hall = figure([[13, 28, 20, 22, '#e9e1d0'], [15, 14, 16, 14, GOLD, 6]]) + blob(19, 38, 8, 12, '#5b3a29', 3) +
-    rect(12, 20, 22, 3, DARKWOOD) + rect(12, 19, 22, 1, INK) + rect(16, 29, 3, 7, item.a.accent) + rect(27, 29, 3, 7, item.b.accent) +
+  const hall = figure([[13, 28, 20, 22, P.hall], [15, 14, 16, 14, P.dome, 6]]) + blob(19, 38, 8, 12, '#5b3a29', 3) +
+    rect(12, 20, 22, 3, P.dark) + rect(12, 19, 22, 1, INK) + rect(16, 29, 3, 7, item.a.accent) + rect(27, 29, 3, 7, item.b.accent) +
     rect(22, 10, 2, 5, GOLD) + `<g class="flag">${rect(24, 10, 5, 3, item.a.accent)}</g>` + rect(17, 17, 3, 2, '#fff6c8');
   return { w, h, art: `<g transform="translate(0 ${h - A.h})">${A.art}</g>${hall}<g transform="translate(${w - B.w} ${h - B.h})">${B.art}</g>` };
 }
@@ -575,27 +947,32 @@ function grandArt(stage) {
   if (stage >= 5) a += `<g class="aura">${blob(2, 0, 60, 44, 'rgba(255,240,170,.35)', 14)}</g>`;
   for (let i = 0; i < 18; i++) a += rect(4 + i, 44 + i, 56 - i * 2, 1, i % 3 ? '#8a7a6a' : '#76685a');
   a += rect(2, 41, 60, 3, '#62c95a') + rect(4, 44, 56, 1, '#3f9a4a') + `<g class="fall">${rect(51, 44, 3, 20, '#8fd3f0')}</g>`;
-  a += rect(6, 36, 2, 5, DARKWOOD) + figure([[3, 31, 8, 6, '#3f9a4a', 2]]);
+  a += rect(6, 36, 2, 5, P.dark) + figure([[3, 31, 8, 6, '#3f9a4a', 2]]);
   if (stage >= 2) {
     const crenels = [];
-    for (let x = 14; x < 50; x += 4) crenels.push([x, 27, 2, 2, '#e9e1d0']);
-    a += figure([...crenels, [14, 29, 36, 12, '#e9e1d0']]) + blob(28, 33, 8, 8, '#5b3a29', 3);
+    for (let x = 14; x < 50; x += 4) crenels.push([x, 27, 2, 2, P.hall]);
+    a += figure([...crenels, [14, 29, 36, 12, P.hall]]) + blob(28, 33, 8, 8, '#5b3a29', 3);
   }
-  if (stage >= 3) a += figure([[12, 16, 8, 25, '#e9e1d0'], [44, 16, 8, 25, '#e9e1d0'], [25, 10, 14, 31, '#f4eee2']]) +
+  if (stage >= 3) a += figure([[12, 16, 8, 25, P.hall], [44, 16, 8, 25, P.hall], [25, 10, 14, 31, P.plaster]]) +
     rect(15, 22, 2, 3, '.w') + rect(47, 22, 2, 3, '.w') + rect(31, 16, 2, 3, '.w') + rect(28, 24, 2, 3, '.w') + rect(34, 24, 2, 3, '.w');
-  if (stage >= 4) a += stairs(16, 16, 8, INK) + stairs(16, 15, 7, '#3f6fb5', '#2c5089') + stairs(48, 16, 8, INK) + stairs(48, 15, 7, '#3f6fb5', '#2c5089') +
-    stairs(32, 10, 9, INK) + stairs(32, 9, 8, '#3f6fb5', '#2c5089') + `<g class="flag">${rect(16, 5, 1, 4, INK) + rect(17, 5, 4, 2, GOLD) + rect(48, 5, 1, 4, INK) + rect(49, 5, 4, 2, '#ef5a43')}</g>`;
+  const roof = P.key === 'future' ? '#2b8f9a' : '#3f6fb5', roof2 = P.key === 'future' ? '#1d6f78' : '#2c5089';
+  if (P.key === 'future') a += `<g class="prop">${rect(16, 62, 4, 2, '#7ff0ff') + rect(30, 62, 4, 2, '#7ff0ff') + rect(44, 62, 4, 2, '#7ff0ff')}</g>`;   // 섬 아래 추진 불꽃
+  if (stage >= 4) a += stairs(16, 16, 8, INK) + stairs(16, 15, 7, roof, roof2) + stairs(48, 16, 8, INK) + stairs(48, 15, 7, roof, roof2) +
+    stairs(32, 10, 9, INK) + stairs(32, 9, 8, roof, roof2) + `<g class="flag">${rect(16, 5, 1, 4, INK) + rect(17, 5, 4, 2, GOLD) + rect(48, 5, 1, 4, INK) + rect(49, 5, 4, 2, '#ef5a43')}</g>`;
   if (stage >= 5) a += `<g class="crystal">${figure([[30, -3, 5, 6, '#7ff0ff', 1]])}</g>`;
   return { w, h, art: a };
 }
 
 // 비행선: 풍선 + 곤돌라 + 프로펠러
 function airshipArt(c) {
-  return { w: 20, h: 13, art: figure([[2, 0, 16, 7, c, 3], [6, 9, 8, 3, WOOD]]) + rect(4, 2, 12, 1, 'rgba(255,255,255,.35)') +
+  if (P.key === 'future') return { w: 20, h: 9, art:   // 미래: 하늘색 창이 달린 비행 자동차 + 추진 불꽃
+    figure([[1, 3, 18, 4, '#eef3f8', 2]]) + blob(6, 0, 8, 4, '#7ff0ff', 2) + rect(2, 5, 16, 1, c) + `<g class="prop">${rect(19, 4, 1, 2, '#7ff0ff')}</g>` + rect(4, 7, 3, 1, INK) + rect(13, 7, 3, 1, INK) };
+  return { w: 20, h: 13, art: figure([[2, 0, 16, 7, c, 3], [6, 9, 8, 3, P.wood]]) + rect(4, 2, 12, 1, 'rgba(255,255,255,.35)') +
     rect(6, 7, 1, 2, INK) + rect(13, 7, 1, 2, INK) + `<g class="prop">${rect(15, 9, 1, 3, INK)}</g>` + rect(8, 10, 2, 1, '.w') };
 }
 
 function itemArt(item) {
+  P = PALETTE[item.era] || PALETTE.medieval;   // 이 건물은 지금 시대 재질로 그려요.
   if (item.kind === 'pair') return pairArt(item);
   if (item.kind === 'grand') return grandArt(item.tier);
   if (item.kind === 'sky') return airshipArt(item.line.accent);
@@ -641,7 +1018,7 @@ function placeItem(node, item) {
 // 모든 건물: 땅에서 빛기둥이 솟고 건물이 밀려 올라옵니다.
 // 대표 건물 완성·합체·하늘섬: 카메라가 다가가고, 위아래 검은 띠, '완공!' 현수막, 불꽃놀이.
 function milestone(item) {
-  if (item.kind === 'lot' && item.tier === 4) return [item.line.name + ' 완공!', '대표 건물이 완성됐어요'];
+  if (item.kind === 'lot' && item.tier === 4) return [item.line.name + ' 완공!', `${rarityName(item.line.rarity)} 등급 대표 건물이 완성됐어요`];
   if (item.kind === 'pair') return [PAIR_NAMES[item.k % PAIR_NAMES.length] + ' 완공!', '두 건물이 하나로 합쳐졌어요'];
   if (item.kind === 'grand') return [GRAND_STAGES[item.tier - 1], item.tier === 5 ? '도시의 상징이 완성됐어요' : `하늘섬 ${item.tier} / 5단계`];
   if (item.kind === 'sky' && item.i === 0) return ['첫 비행선 출항!', '하늘길이 열렸어요'];
@@ -656,6 +1033,27 @@ function lightPillar(node) {
   $('world').append(pillar);
   pillar.animate([{ opacity: 0, transform: 'scaleY(.2)' }, { opacity: 1, transform: 'scaleY(1)', offset: .3 }, { opacity: 0, transform: 'scaleY(1.1)' }],
     { duration: 900, easing: 'steps(6, end)' }).finished.then(() => pillar.remove());
+}
+
+// 불꽃놀이: 하늘 여러 군데에서 픽셀 불꽃이 퍼졌다가 떨어집니다. (bursts = 터지는 횟수, start = 첫 불꽃까지 기다리는 ms)
+function fireworks(bursts, start) {
+  const scene = $('scene');
+  const colors = ['#ffd23f', '#ef5a43', '#7ff0ff', '#ffffff', '#62c95a'];
+  for (let burst = 0; burst < bursts; burst++) {
+    const bx = scene.clientWidth * (0.2 + Math.random() * 0.6), by = scene.clientHeight * (0.12 + Math.random() * 0.22);
+    for (let i = 0; i < 14; i++) {
+      const spark = document.createElement('i');
+      spark.className = 'spark';
+      spark.style.left = bx + 'px';
+      spark.style.top = by + 'px';
+      spark.style.background = colors[(i + burst) % colors.length];
+      scene.append(spark);
+      const angle = (i / 14) * Math.PI * 2, dist = 34 + Math.random() * 22;
+      spark.animate([{ transform: 'translate(0,0)', opacity: 1 }, { transform: `translate(${Math.cos(angle) * dist}px, ${Math.sin(angle) * dist}px)`, opacity: 1, offset: .55 },
+        { transform: `translate(${Math.cos(angle) * dist * 1.1}px, ${Math.sin(angle) * dist + 26}px)`, opacity: 0 }],
+        { duration: 1100, delay: start + burst * 380, easing: 'steps(8, end)', fill: 'backwards' }).finished.then(() => spark.remove());
+    }
+  }
 }
 
 let cinemaUntil = 0;
@@ -680,23 +1078,7 @@ function cinematic(node, [title, sub]) {
   banner.animate([{ opacity: 0, transform: 'translate(-50%, 12px) scale(.9)' }, { opacity: 1, transform: 'translate(-50%, 0) scale(1)', offset: .15 },
     { opacity: 1, transform: 'translate(-50%, 0) scale(1)', offset: .85 }, { opacity: 0, transform: 'translate(-50%, -8px) scale(1)' }],
     { duration: 2400, delay: 200, easing: 'steps(12, end)', fill: 'backwards' });
-  // 불꽃놀이: 하늘 세 군데에서 픽셀 불꽃이 퍼졌다가 떨어집니다.
-  const colors = ['#ffd23f', '#ef5a43', '#7ff0ff', '#ffffff', '#62c95a'];
-  for (let burst = 0; burst < 3; burst++) {
-    const bx = scene.clientWidth * (0.2 + Math.random() * 0.6), by = scene.clientHeight * (0.12 + Math.random() * 0.22);
-    for (let i = 0; i < 14; i++) {
-      const spark = document.createElement('i');
-      spark.className = 'spark';
-      spark.style.left = bx + 'px';
-      spark.style.top = by + 'px';
-      spark.style.background = colors[(i + burst) % colors.length];
-      scene.append(spark);
-      const angle = (i / 14) * Math.PI * 2, dist = 34 + Math.random() * 22;
-      spark.animate([{ transform: 'translate(0,0)', opacity: 1 }, { transform: `translate(${Math.cos(angle) * dist}px, ${Math.sin(angle) * dist}px)`, opacity: 1, offset: .55 },
-        { transform: `translate(${Math.cos(angle) * dist * 1.1}px, ${Math.sin(angle) * dist + 26}px)`, opacity: 0 }],
-        { duration: 1100, delay: 350 + burst * 380, easing: 'steps(8, end)', fill: 'backwards' }).finished.then(() => spark.remove());
-    }
-  }
+  fireworks(3, 350);
   setTimeout(() => { scene.classList.remove('cinema'); banner.remove(); }, 2650);
 }
 
@@ -705,6 +1087,13 @@ function announceBuild(node, item, quiet) {
   node.classList.add('rising');
   const big = milestone(item);
   if (big && !quiet) cinematic(node, big);
+  if (!quiet) playSfx(big ? 'fanfare' : 'build');   // 한꺼번에 여러 채가 생기면 마지막 한 번만 소리 내요.
+  // 도감 '완공한 건축물': 처음 완공될 때 등록하고 알림을 띄워요.
+  // (연출을 먼저 시작해야 알림이 연출에 가려지지 않고, 연출이 끝난 뒤에 보여요.)
+  if (item.kind === 'lot' && item.tier === 4) unlock('buildings', item.line.key, item.line.name);
+  if (item.kind === 'pair') unlock('buildings', 'pair' + item.k, PAIR_NAMES[item.k % PAIR_NAMES.length]);
+  if (item.kind === 'grand' && item.tier === 5) unlock('buildings', 'grand', '하늘섬 왕궁');
+  if (item.kind === 'sky') unlock('buildings', 'airship', '비행선');
 }
 
 // 다음 건물이 생길 자리(공사장 크레인 위치). 하늘에 생기는 것이면 공사장을 숨깁니다.
@@ -724,21 +1113,35 @@ function effect(node, frames, duration, delay = 0, fill = 'backwards') {
   return node.animate(frames, {duration, delay, easing: 'ease-in-out', fill});
 }
 
-// 건물이 무너지는 순서: 하얗게 번쩍 → 좌우로 흔들림 → 계단식으로 땅속에 가라앉음.
-// 동시에 벽돌 조각이 포물선으로 튀고, 바닥에서 먼지가 피어오릅니다.
-function collapse(node) {
+// 건물이 무너지는 모습. style에 따라 조금씩 달라요.
+//  기본: 하얗게 번쩍 → 좌우로 흔들림 → 계단식으로 땅속에 가라앉음 (+ 벽돌 조각, 먼지)
+//  melt(녹음) · burn(불탐) · fade(흐려짐) · squeeze(쪼그라듦) · lift(위로 빨려 올라감) · snow · orb(파편 색만 다름)
+function collapse(node, style = 'crumble') {
   if (reducedMotion.matches) return node.remove();
   const left = parseFloat(node.style.left), bottom = parseFloat(node.style.bottom);
   const w = node.offsetWidth, h = node.offsetHeight;
-  const color = node.style.getPropertyValue('--facade') || '#c98269';
-  node.animate([{filter: 'brightness(2.4)'}, {filter: 'none'}], {duration: 140});
-  node.animate([{transform: 'translateX(0)'}, {transform: 'translateX(-4px)'}, {transform: 'translateX(4px)'},
-    {transform: 'translateX(-3px)'}, {transform: 'translateX(0)'}], {duration: 220, easing: 'steps(4, end)'});
-  // 아래로 내려가는 만큼 아래쪽을 잘라 내서, 땅에 빨려 들어가는 것처럼 보입니다.
-  const sink = node.animate([{transform: 'translateY(0)', clipPath: 'inset(0 0 0 0)'},
-    {transform: `translateY(${h}px)`, clipPath: `inset(0 0 ${h}px 0)`}],
-    {duration: 560, delay: 200, easing: 'steps(7, end)', fill: 'forwards'});
-  sink.finished.then(() => node.remove(), () => node.remove());
+  const facade = node.style.getPropertyValue('--facade') || '#c98269';
+  const chipColors = { melt: ['#5fd38a', '#3fae68'], burn: ['#ff8a3d', '#3a2a20'], snow: ['#ffffff', '#cfe8f5'], orb: ['#c8323f', '#3a0f1a'] }[style] || [facade, INK];
+  const tint = { melt: 'hue-rotate(70deg) saturate(2) brightness(1.2)', burn: 'sepia(1) saturate(4) hue-rotate(-25deg) brightness(1.1)', snow: 'brightness(2) saturate(.2)' }[style] || 'brightness(2.4)';
+  node.animate([{filter: tint}, {filter: tint, offset: .6}, {filter: 'none'}], {duration: style === 'crumble' ? 140 : 420});
+  let end;
+  if (style === 'fade') {
+    // 유령이 지나간 건물: 깜빡이며 흐려져 사라져요.
+    end = node.animate([{opacity: 1}, {opacity: .2}, {opacity: .8}, {opacity: .1}, {opacity: 0}], {duration: 700, easing: 'steps(5, end)', fill: 'forwards'});
+  } else if (style === 'lift') {
+    // 견인 광선: 흔들리다가 위로 빨려 올라가며 작아져요.
+    end = node.animate([{transform: 'translateY(0) scale(1)'}, {transform: 'translateY(-10px) rotate(-4deg) scale(.95)', offset: .3},
+      {transform: `translateY(${-h * 1.6}px) rotate(8deg) scale(.2)`, opacity: 0}], {duration: 900, delay: 150, easing: 'steps(9, end)', fill: 'forwards'});
+  } else {
+    node.animate([{transform: 'translateX(0)'}, {transform: 'translateX(-4px)'}, {transform: 'translateX(4px)'},
+      {transform: 'translateX(-3px)'}, {transform: 'translateX(0)'}], {duration: 220, easing: 'steps(4, end)'});
+    // 아래로 내려가는 만큼 아래쪽을 잘라 내서, 땅에 빨려 들어가는 것처럼 보입니다. (쪼그라들 때는 옆으로도 좁아져요)
+    const squeeze = style === 'squeeze' ? ' scaleX(.4)' : '';
+    end = node.animate([{transform: 'translateY(0)', clipPath: 'inset(0 0 0 0)'},
+      {transform: `translateY(${h}px)${squeeze}`, clipPath: `inset(0 0 ${h}px 0)`}],
+      {duration: style === 'melt' ? 900 : 560, delay: 200, easing: 'steps(7, end)', fill: 'forwards'});
+  }
+  end.finished.then(() => node.remove(), () => node.remove());
 
   for (let i = 0; i < 9; i++) {
     const chip = document.createElement('i');
@@ -746,7 +1149,7 @@ function collapse(node) {
     chip.className = 'chip';
     chip.style.left = left + w * r1 + 'px';
     chip.style.bottom = bottom + h * (.35 + .6 * r2) + 'px';
-    chip.style.background = i % 3 ? color : INK;
+    chip.style.background = chipColors[i % 3 ? 0 : 1];
     $('world').append(chip);   // 괴물보다 앞에 보이도록 맨 위 층에 붙입니다.
     const dx = (r1 - .5) * 110, up = 24 + r2 * 46;
     chip.animate([{transform: 'translate(0, 0)'}, {transform: `translate(${dx * .55}px, ${-up}px)`, offset: .4},
@@ -765,13 +1168,20 @@ function collapse(node) {
   }
 }
 
-// 괴물이 서야 할 자리: 앞발 끝(그림 왼쪽 5칸)이 건물 가운데쯤에 닿게 섭니다. 늘 땅 위에 섭니다.
+// 괴물이 서야 할 자리. mode에 따라 달라요.
+//  near: 앞발 끝(그림 왼쪽 5칸)이 건물 가운데쯤에 닿게 / far: 건물 오른쪽으로 떨어져서(멀리서 쏘는 공격)
+//  over: 몸이 건물 바로 위에 오게(짓밟기). 늘 땅 위에 섭니다.
 let walkTimer;
-function aimMonster(node) {
+function aimMonster(node, mode = 'near') {
   const monster = $('monster');
   const u = monster.offsetWidth / 48;
-  const x = node && node.isConnected ? parseFloat(node.style.left) + node.offsetWidth * .55 : 40;
-  const target = Math.max(0, Math.min(x - 5 * u, sceneWidth - monster.offsetWidth - 6));
+  const center = node && node.isConnected ? parseFloat(node.style.left) + node.offsetWidth * .5 : 40;
+  let x = mode === 'over' ? center - monster.offsetWidth * .45 : mode === 'far' ? center + 70 : center + node?.offsetWidth * .05 - 5 * u;
+  // 멀리서 쏘는데 오른쪽에 설 자리가 없으면, 건물 왼쪽에 서서 몸을 오른쪽으로 돌려요.
+  const aimRight = mode === 'far' && x + monster.offsetWidth > sceneWidth - 6;
+  if (aimRight) x = center - 70 - monster.offsetWidth;
+  monster.classList.toggle('aim-right', aimRight);
+  const target = Math.max(0, Math.min(Number.isFinite(x) ? x : 40, sceneWidth - monster.offsetWidth - 6));
   const from = parseFloat(monster.style.left) || 0;
   monster.style.bottom = '32px';
   if (Math.abs(target - from) < 2) return 0;
@@ -785,23 +1195,183 @@ function aimMonster(node) {
   return 650;
 }
 
-// 내려치기: 걸어가기 → 팔을 뒤로 젖히기 → 내려치기 → 맞는 순간 화면이 흔들리고 건물이 무너짐.
+// ── 괴물별 공격 ─────────────────────────────────────────────
+// 효과 조각(광선, 불꽃, 투사체 등)을 장면에 붙이는 도우미. left/bottom은 장면 안 px 위치.
+function fxPiece(className, left, bottom, css = {}) {
+  const el = document.createElement('i');
+  el.className = 'fx ' + className;
+  el.style.left = left + 'px';
+  el.style.bottom = bottom + 'px';
+  Object.assign(el.style, css);
+  $('world').append(el);
+  return el;
+}
+// P에서 T까지 이어지는 막대(광선): 길이와 기울기를 계산해 돌려 붙입니다.
+function ray(className, P, T, thick, duration) {
+  const dx = T.x - P.x, dy = T.y - P.y;
+  const length = Math.hypot(dx, dy), angle = Math.atan2(-dy, dx) * 180 / Math.PI;
+  const el = fxPiece(className, P.x, P.y - thick / 2, { width: length + 'px', height: thick + 'px', transform: `rotate(${angle}deg)` });
+  el.animate([{transform: `rotate(${angle}deg) scaleX(0)`}, {transform: `rotate(${angle}deg) scaleX(1)`, offset: .25},
+    {transform: `rotate(${angle}deg) scaleX(1)`, opacity: 1, offset: .8}, {transform: `rotate(${angle}deg) scaleX(1)`, opacity: 0}],
+    {duration, easing: 'steps(6, end)'}).finished.then(() => el.remove());
+}
+// P에서 T까지 포물선으로 날아가는 투사체(눈덩이, 어둠 구슬, 로켓 주먹 등)
+function lob(className, P, T, duration, arc = 40) {
+  const el = fxPiece(className, P.x, P.y);
+  el.animate([{transform: 'translate(0, 0)'}, {transform: `translate(${(T.x - P.x) / 2}px, ${-(T.y - P.y) / 2 - arc}px)`, offset: .5},
+    {transform: `translate(${T.x - P.x}px, ${-(T.y - P.y)}px)`}], {duration, easing: 'linear'}).finished.then(() => el.remove());
+}
+// 맞은 자리에서 터지는 작은 조각들
+function burst(T, colors, count = 10) {
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2, d = 18 + Math.random() * 20;
+    const p = fxPiece('spark-dot', T.x, T.y, { background: colors[i % colors.length] });
+    p.animate([{transform: 'translate(0,0)', opacity: 1}, {transform: `translate(${Math.cos(a) * d}px, ${-Math.sin(a) * d}px)`, opacity: 0}],
+      {duration: 500, easing: 'steps(5, end)'}).finished.then(() => p.remove());
+  }
+}
+const shakeScene = (power = 4) => effect($('scene'), [{transform: 'translate(0, 0)'}, {transform: `translate(${-power}px, ${power * .75}px)`},
+  {transform: `translate(${power * .75}px, ${-power / 2}px)`}, {transform: `translate(${-power / 2}px, ${power / 4}px)`}, {transform: 'translate(0, 0)'}], 260 + power * 15);
+
+// 각 괴물의 공격: name(말풍선), mode(서는 자리), style(무너지는 모습), mouth(입·손 위치, 그림 칸 좌표),
+// run(c) → 공격을 그리고, 건물에 '맞는 순간'까지 걸리는 시간(ms)을 돌려줘요.
+const ATTACKS = {
+  dino: { name: '짓밟기!', mode: 'over', run: c => {
+    // 높이 뛰어올랐다가 건물 위로 쿵 떨어져요.
+    effect(c.pix, [{transform: 'translateY(0)'}, {transform: 'translateY(-14px) scaleY(.9)', offset: .15}, {transform: 'translateY(-95px)', offset: .5},
+      {transform: 'translateY(4px) scaleY(.85)', offset: .78}, {transform: 'none'}], 760, 0, 'none');
+    setTimeout(() => shakeScene(9), 590);
+    return 590;
+  } },
+  kaiju: { name: '파괴 광선!', mode: 'far', mouth: [4, 18], run: c => {
+    // 등지느러미가 빠르게 빛나며 힘을 모은 뒤, 입에서 하늘색 광선을 쏴요.
+    c.monster.classList.add('charging');
+    setTimeout(() => { c.monster.classList.remove('charging'); ray('beam-ray', c.P, c.T, 10, 700); }, 380);
+    effect(c.beast, [{transform: 'none'}, {transform: 'translateX(3px)', offset: .3}, {transform: 'translateX(5px)', offset: .8}, {transform: 'none'}], 1100, 380, 'none');
+    return 520;
+  } },
+  slime: { name: '덮치기!', mode: 'near', style: 'melt', run: c => {
+    // 몸을 옆으로 쭉 늘였다가 건물을 덮쳐요.
+    effect(c.beast, [{transform: 'none'}, {transform: 'scale(1.15, .8)', offset: .3}, {transform: 'translateX(-16px) scale(1.35, .75)', offset: .6}, {transform: 'none'}], 700, 0, 'none');
+    return 420;
+  } },
+  ghost: { name: '스르륵~', mode: 'near', style: 'fade', run: c => {
+    // 반투명해져서 건물을 통과해 지나갔다가 돌아와요.
+    effect(c.pix, [{transform: 'none', opacity: 1}, {transform: 'translateX(-60px)', opacity: .4, offset: .45}, {transform: 'translateX(-60px)', opacity: .4, offset: .6}, {transform: 'none', opacity: 1}], 1000, 0, 'none');
+    return 450;
+  } },
+  goblin: { name: '몽둥이 쾅!', mode: 'near', run: c => {
+    // 몽둥이를 머리 뒤로 크게 젖혔다가 내려쳐요.
+    effect(c.paw, [{transform: 'none'}, {transform: 'translate(6px, -6px) rotate(55deg)', offset: .45}, {transform: 'translate(-4px, 4px) rotate(-40deg)', offset: .65}, {transform: 'none'}], 560, 0, 'none');
+    setTimeout(() => shakeScene(5), 360);
+    return 360;
+  } },
+  robot: { name: '로켓 주먹!', mode: 'far', mouth: [3, 27], run: c => {
+    // 주먹이 날아가서 건물을 치고 다시 돌아와요.
+    const dx = (c.T.x - c.P.x) / c.u * c.dir, dy = -(c.T.y - c.P.y) / c.u;   // 몸을 돌렸으면 방향도 반대로
+    effect(c.paw, [{transform: 'none'}, {transform: 'translateX(3px)', offset: .15}, {transform: `translate(${dx}px, ${dy}px)`, offset: .5},
+      {transform: `translate(${dx}px, ${dy}px)`, offset: .6}, {transform: 'none'}], 900, 0, 'none');
+    for (let i = 1; i < 5; i++) setTimeout(() => fxPiece('smoke-dot', c.P.x + (c.T.x - c.P.x) * i / 6, c.P.y + (c.T.y - c.P.y) * i / 6).animate([{opacity: .8}, {opacity: 0, transform: 'scale(2)'}], {duration: 400}).finished.then(e => e.effect.target.remove()), 150 + i * 60);
+    return 450;
+  } },
+  octopus: { name: '휘감기!', mode: 'near', style: 'squeeze', run: c => {
+    // 촉수를 쭉 뻗어 건물을 감고 조여요.
+    effect(c.paw, [{transform: 'none'}, {transform: 'translate(-6px, 4px) rotate(-30deg) scaleY(1.4)', offset: .4}, {transform: 'translate(-7px, 5px) rotate(-38deg) scaleY(1.3)', offset: .8}, {transform: 'none'}], 800, 0, 'none');
+    return 480;
+  } },
+  yeti: { name: '눈덩이!', mode: 'far', mouth: [4, 25], style: 'snow', run: c => {
+    effect(c.paw, [{transform: 'none'}, {transform: 'translate(5px, -6px) rotate(40deg)', offset: .4}, {transform: 'translate(-3px, 0) rotate(-20deg)', offset: .6}, {transform: 'none'}], 600, 0, 'none');
+    setTimeout(() => lob('snowball', c.P, c.T, 420, 50), 240);
+    setTimeout(() => burst(c.T, ['#ffffff', '#cfe8f5']), 660);
+    return 660;
+  } },
+  dragon: { name: '불꽃 브레스!', mode: 'far', mouth: [1, 18], style: 'burn', run: c => {
+    // 입에서 불꽃 알갱이가 줄줄이 날아가요.
+    effect(c.beast, [{transform: 'none'}, {transform: 'translateX(3px) rotate(4deg)', offset: .2}, {transform: 'rotate(-3deg)', offset: .5}, {transform: 'none'}], 1000, 0, 'none');
+    for (let i = 0; i < 16; i++) {
+      setTimeout(() => {
+        const jitter = { x: c.T.x + (Math.random() - .5) * 20, y: c.T.y + (Math.random() - .5) * 30 };
+        lob(i % 3 ? 'flame' : 'flame hot', c.P, jitter, 320, 6);
+      }, 200 + i * 40);
+    }
+    return 520;
+  } },
+  demon: { name: '어둠 구슬!', mode: 'far', mouth: [5, 26], style: 'orb', run: c => {
+    effect(c.paw, [{transform: 'none'}, {transform: 'translate(4px, -5px)', offset: .4}, {transform: 'translate(-4px, 0)', offset: .6}, {transform: 'none'}], 600, 0, 'none');
+    setTimeout(() => lob('dark-orb', c.P, c.T, 450, 25), 260);
+    setTimeout(() => burst(c.T, ['#c8323f', '#ff4d6d', '#3a0f1a'], 12), 710);
+    return 710;
+  } },
+  god: { name: '천벌 번개!', mode: 'far', mouth: [4, 2], run: c => {
+    // 지팡이를 들어 올리면 하늘에서 번개가 건물로 떨어져요.
+    effect(c.paw, [{transform: 'none'}, {transform: 'translateY(-6px)', offset: .3}, {transform: 'translateY(-6px)', offset: .8}, {transform: 'none'}], 900, 0, 'none');
+    setTimeout(() => {
+      const sky = { x: c.T.x + 14, y: ($('scene').clientHeight || 360) };
+      ray('bolt-ray', sky, c.T, 8, 420);
+      $('scene').animate([{filter: 'brightness(1.8)'}, {filter: 'none'}], {duration: 220});
+    }, 300);
+    return 380;
+  } },
+  alien: { name: '견인 광선!', mode: 'far', mouth: [6, 32], style: 'lift', run: c => {
+    // 비행접시가 둥실 떠올라 초록 광선으로 건물을 빨아올려요.
+    effect(c.pix, [{transform: 'none'}, {transform: 'translateY(-30px)', offset: .3}, {transform: 'translateY(-30px)', offset: .85}, {transform: 'none'}], 1400, 0, 'none');
+    setTimeout(() => ray('tractor-ray', { x: c.P.x, y: c.P.y + 30 }, c.T, 26, 1000), 380);
+    return 520;
+  } },
+  cat: { name: '냥냥 펀치!', mode: 'near', run: c => {
+    // 앞발로 빠르게 세 번 툭툭툭!
+    effect(c.paw, [{transform: 'none'}, {transform: 'translateX(-5px)', offset: .15}, {transform: 'none', offset: .3}, {transform: 'translateX(-5px)', offset: .45},
+      {transform: 'none', offset: .6}, {transform: 'translateX(-6px) translateY(2px)', offset: .75}, {transform: 'none'}], 700, 0, 'none');
+    return 520;
+  } }
+};
+
+// 공격 순서: (공격 방식에 맞는 자리로) 걸어가기 → 괴물별 공격 → 맞는 순간 화면이 흔들리고 건물이 무너짐.
 // 무너진 자리에는 한 단계 낮은 건물이 다시 올라옵니다(then).
 function strike(node, then) {
   const monster = $('monster');
-  const walk = aimMonster(node);
-  const hit = walk + 240;
-  strikeUntil = performance.now() + hit + 500;
-  effect(monster.querySelector('.beast'), [{transform: 'none'}, {transform: 'translate(2px, 0) rotate(5deg)', offset: .5},
-    {transform: 'translate(-2px, 1px) rotate(-6deg)', offset: .72}, {transform: 'none'}], 460, walk, 'none');
-  effect(monster.querySelector('.paw'), [{transform: 'none'}, {transform: 'translate(3px, -4px) rotate(-25deg)', offset: .5},
-    {transform: 'translate(-5px, 3px)', offset: .72}, {transform: 'none'}], 460, walk, 'none');
-  setTimeout(() => {
-    effect($('scene'), [{transform: 'translate(0, 0)'}, {transform: 'translate(-4px, 3px)'}, {transform: 'translate(3px, -2px)'},
-      {transform: 'translate(-2px, 1px)'}, {transform: 'translate(0, 0)'}], 260);
+  const attack = ATTACKS[monsterKind] || ATTACKS.dino;
+  if (reducedMotion.matches) {
     collapse(node);
-    setTimeout(then, reducedMotion.matches ? 0 : 750);
-  }, reducedMotion.matches ? 0 : hit);
+    playSfx('thud');
+    return setTimeout(then, 0);
+  }
+  const walk = aimMonster(node, attack.mode);
+  strikeUntil = performance.now() + walk + 2200;
+  setTimeout(() => {
+    // 괴물 그림 칸 좌표(mouth)를 장면 위치로 바꿉니다. 괴물은 왼쪽을 보고 있어요.
+    const u = monster.offsetWidth / 48, left = parseFloat(monster.style.left) || 0;
+    const [mx, my] = attack.mouth || [4, 26];
+    const flipped = monster.classList.contains('aim-right');   // 오른쪽을 보고 있으면 입 위치도 좌우가 바뀌어요.
+    const c = {
+      monster, u, dir: flipped ? -1 : 1,
+      pix: monster.querySelector('.pix'), beast: monster.querySelector('.beast'), paw: monster.querySelector('.paw'),
+      P: { x: left + (flipped ? 48 - mx : mx) * u, y: 32 + (44 - my) * u },
+      T: { x: parseFloat(node.style.left) + node.offsetWidth / 2, y: parseFloat(node.style.bottom) + node.offsetHeight * .55 }
+    };
+    speakShort(attack.name);
+    const hit = attack.run(c);
+    setTimeout(() => {
+      if (attack.mode !== 'over' && monsterKind !== 'goblin') shakeScene(4);
+      collapse(node, attack.style);
+      playSfx('thud');
+      setTimeout(() => monster.classList.remove('aim-right'), 700);
+      setTimeout(then, 750);
+    }, hit);
+  }, walk);
+}
+
+// 기술 이름을 괴물 머리 위에 잠깐 띄워요.
+function speakShort(text) {
+  const tag = document.createElement('div');
+  tag.className = 'attack-name';
+  tag.textContent = text;
+  const monster = $('monster');
+  tag.style.left = parseFloat(monster.style.left || 0) + monster.offsetWidth * 0.25 + 'px';
+  tag.style.bottom = 32 + monster.offsetHeight + 8 + 'px';
+  $('world').append(tag);
+  tag.animate([{opacity: 0, transform: 'translateY(6px) scale(.8)'}, {opacity: 1, transform: 'none', offset: .2}, {opacity: 1, offset: .8}, {opacity: 0, transform: 'translateY(-8px)'}],
+    {duration: 1100, easing: 'steps(8, end)'}).finished.then(() => tag.remove());
 }
 
 // 건물 수로 시대를 정하므로 건물이 무너질 때도 배경과 안내가 함께 바뀝니다.
@@ -847,23 +1417,32 @@ function renderBuildings() {
     const growing = !layoutChanged && buildings > previous;
     const attacked = !layoutChanged && buildings === previous - 1 && (loud || scene.classList.contains('noisy'));
     // 1) 바뀐 것 치우기: 괴물에게 맞은 건물은 내려쳐서 무너뜨리고, 나머지는 조용히 없앱니다.
+    //    (시대만 바뀐 건물은 '맞은 건물'로 치지 않고, 새 시대 모습으로 바꿔 그리기만 해요.)
     const struck = [];
+    const oldCore = {};
     for (const [id, d] of drawn) {
       const item = plan.find(p => p.id === id);
       if (item && !layoutChanged && sigOf(item) === d.sig) continue;
       drawn.delete(id);
-      if (attacked && !struck.length) struck.push(d.node);
+      oldCore[id] = d.core;
+      const realChange = !item || coreOf(item) !== d.core;
+      if (attacked && realChange && !struck.length) struck.push(d.node);
       else d.node.remove();
     }
-    // 2) 새로 생기거나 단계가 바뀐 것 그리기
-    const fresh = [];
+    // 2) 새로 생기거나 단계가 바뀐 것 그리기. 시대만 바뀐 건물(restyled)은 반짝이며 새 모습으로 바뀌어요.
+    const fresh = [], restyled = [];
     for (const item of plan) {
       if (drawn.has(item.id)) { placeItem(drawn.get(item.id).node, item); continue; }
       const node = makeItem(item);
       $('buildings').append(node);
       placeItem(node, item);
-      drawn.set(item.id, { node, sig: sigOf(item) });
-      fresh.push([node, item]);
+      drawn.set(item.id, { node, sig: sigOf(item), core: coreOf(item) });
+      if (!layoutChanged && oldCore[item.id] === coreOf(item)) restyled.push(node);
+      else fresh.push([node, item]);
+    }
+    if (restyled.length && !reducedMotion.matches) {
+      restyled.forEach((node, i) => { node.style.animationDelay = i * 60 + 'ms'; node.classList.add('era-shift'); });
+      showToast(`도시가 ${eras.find(e => e.key === plan[0].era).name} 모습으로 바뀌었어요!`);
     }
     if (struck.length) {
       // 무너진 뒤에 낮은 단계 건물이 다시 솟습니다.
@@ -873,12 +1452,16 @@ function renderBuildings() {
       // 한꺼번에 여러 채가 생기면(오랜만에 열었을 때 등) 마지막 것만 크게 보여 줍니다.
       fresh.forEach(([node, item], i) => announceBuild(node, item, i < fresh.length - 1));
     }
-    if (growing && fresh.length) lastBuilt = fresh[fresh.length - 1][0];
+    if (growing && fresh.length) {
+      lastBuilt = fresh[fresh.length - 1][0];
+      if (Math.random() < 0.45) moveIn();   // 새 건물이 생기면 45% 확률로 주민이 이사 와요.
+    }
     const reward = rewards.filter(([n]) => previous < n && buildings >= n).pop();
     if (buildings === 0 || buildings < previous) $('cityToast').textContent = '';
-    if (reward && !struck.length) showToast(reward[1]);
+    if (reward && growing) showToast(reward[1]);
     for (const [n] of rewards) scene.classList.toggle('level-' + n, buildings >= n);
     drawnBuildings = buildings;
+    saveCity();   // 건물 수가 바뀔 때마다 지금 도시를 저장합니다.
     setPixel('buildingCount', String(buildings));
     $('sceneCaption').textContent = buildings ? `차곡차곡 자라는 중 · 건물 ${buildings}채` : '첫 번째 건물을 기다리고 있어요';
   }
@@ -906,8 +1489,16 @@ function showMonster(awake, volume = 0) {
   monster.style.setProperty('--jaw', Math.min(1.85, 1 + volume / threshold() * .16));
   if (waking) {
     sessionVisits++;
-    unlock('monsters', monsterKind, monsters[monsterKind].name);
-    monster.className = 'monster arriving';
+    // 확률표대로 괴물을 뽑습니다. 1% 확률로 금빛 '황금 괴물'(이스터에그)이 나와요.
+    monsterKind = rollMonster();
+    const golden = Math.random() < 0.01;
+    try { localStorage.setItem(monsterKey, monsterKind); } catch { /* 얼굴 기억은 이번 화면에서만 */ }
+    drawMonster();
+    const m = monsters[monsterKind];
+    showToast(`${golden ? '황금 ' : ''}${rarityName(m.rarity)} 등급 · ${m.name} 등장!`);
+    unlock('monsters', monsterKind, m.name);
+    if (golden) { unlock('golden', monsterKind); unlock('eggs', 'golden', '황금 괴물'); }
+    monster.className = 'monster arriving' + (golden ? ' golden' : '');
     // 마지막 걸음으로 땅을 디딜 때 화면이 쿵 흔들립니다.
     effect(scene, [{transform: 'translateY(0)'}, {transform: 'translateY(4px)'}, {transform: 'translateY(-2px)'}, {transform: 'translateY(0)'}], 280, 950);
   }
@@ -1051,6 +1642,7 @@ function draw() {
 
 function tick() {
   if (!running) return;
+  checkTimeEgg();   // 자정·3시 33분 이스터에그
   if (track.readyState === 'ended') return disconnected();
   const now = performance.now();
   advance(now);
@@ -1072,7 +1664,7 @@ function disconnected() {
 }
 
 $('startButton').addEventListener('click', async () => {
-  if (running || starting) return;
+  if (running || starting || calibrating) return;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     setNotice('마이크를 사용할 수 없어요. localhost 또는 HTTPS 주소에서 열어 주세요.', true);
     return;
@@ -1090,7 +1682,7 @@ $('startButton').addEventListener('click', async () => {
     analyser.fftSize = 2048;
     audioContext.createMediaStreamSource(stream).connect(analyser);
     samples = new Float32Array(analyser.fftSize);
-    buildings = 0; elapsed = 0; quietTime = 0; loudTime = 0;
+    elapsed = 0; quietTime = 0; loudTime = 0;   // 건물 수는 지우지 않고 이어서 키웁니다.
     track = stream.getAudioTracks()[0];
     if (!track || track.readyState === 'ended') throw new Error('마이크 연결 종료');
     track.addEventListener('ended', disconnected);
@@ -1102,12 +1694,7 @@ $('startButton').addEventListener('click', async () => {
     loudSince = null;
     average = null;
     loud = false;
-    citySeed = Math.random();
-    $('buildings').replaceChildren();
-    drawn.clear();
-    lots = 0;
     lastBuilt = null;
-    drawnBuildings = 0;
     strikeUntil = 0;
     clearTimeout(toastTimer);
     $('cityToast').textContent = '';
@@ -1151,6 +1738,7 @@ function finishSession(lostMic = false) {
   else advance(performance.now());
   stopAudio();
   window.removeEventListener('beforeunload', warnBeforeLeaving);
+  saveCity();   // 집중을 끝낼 때도 지금 도시를 저장합니다.
   const saved = saveRecord();
   renderHistory();
   renderBuildings();
@@ -1211,12 +1799,121 @@ function drawLevels() {
   $('levelHint').textContent = `${level.grow}초 조용하면 1채 · 시끄러운 ${level.hit}초마다 1채 무너져요` +
     (level.ear < 1 ? ' · 작은 소리에도 괴물이 깨요' : level.ear > 1 ? ' · 웬만한 소리는 봐줘요' : '');
   if (!running) $('progressTime').textContent = `0 / ${level.grow}초`;
+  if (!calibrating) showCalibration();   // 난이도가 바뀌면 기준값 안내도 바뀝니다.
+  showSensitivity();   // 민감도 안내의 기준값도 같이 바뀌어요.
 }
 function lockLevels(locked) {
   $('levelPicker').querySelectorAll('button').forEach(b => { b.disabled = locked; });
+  $('newCityButton').disabled = locked;   // 집중하는 동안에는 도시를 지울 수 없어요.
+  lockCalibration();
 }
 
+// 새 도시로 시작: 확인을 받은 뒤 지금 도시만 고대 시대 0채로 되돌립니다. 기록·리포트·도감은 그대로예요.
+$('newCityButton').addEventListener('click', () => {
+  if (running || starting) return;
+  if (!window.confirm(`지금 도시(건물 ${buildings}채)를 지우고 새 도시로 시작할까요?\n기록·리포트·도감은 그대로 남아요.`)) return;
+  buildings = 0;
+  citySeed = Math.random();
+  citizens = [];
+  renderPeople();
+  $('buildings').replaceChildren();
+  drawn.clear();
+  lots = 0;            // 다음 그리기에서 도시를 처음부터 다시 그립니다.
+  lastBuilt = null;
+  drawnBuildings = 0;
+  renderBuildings();
+  saveCity();
+  showToast('새 도시를 시작했어요. 고대 시대부터 다시 키워 봐요!');
+});
+
+// ── 주변 소음 맞추기 ──
+// 마이크를 3초만 켜서 소리 크기(RMS) 평균을 재고, 바로 끕니다. 녹음하거나 소리를 저장하지 않아요.
+let calibrating = false;
+
+// 집중 중이거나 측정 중이면 두 버튼을 잠급니다.
+function lockCalibration() {
+  const busy = running || starting || calibrating;
+  $('calibrateButton').disabled = busy;
+  $('calibrateReset').disabled = busy || ambient === 0;
+}
+
+function showCalibration(message) {
+  $('calibrateStatus').textContent = message || (ambient
+    ? `우리 방 평소 소리 ${ambient.toFixed(3)}만큼 기준을 올려서, ${threshold().toFixed(3)}보다 크면 시끄럽다고 봐요.`
+    : `보정 전이에요. 기본 기준 ${threshold().toFixed(3)}보다 크면 시끄럽다고 봐요.`);
+}
+
+async function calibrate() {
+  if (running || starting || calibrating) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setNotice('마이크를 사용할 수 없어요. localhost 또는 HTTPS 주소에서 열어 주세요.', true);
+    return;
+  }
+  calibrating = true;
+  lockCalibration();
+  $('startButton').disabled = true;
+  showCalibration('마이크 사용 권한을 확인하고 있어요.');
+  let micStream = null, micContext = null;
+  // 공부 음악이 나오고 있으면 3초 동안만 소리를 줄여서, 방 소리만 정확히 잽니다.
+  const quietMusic = musicOn && musicMaster;
+  if (quietMusic) musicMaster.gain.setTargetAtTime(0, musicCtx.currentTime, 0.05);
+  try {
+    // 집중할 때와 같은 설정으로 켜야 같은 기준으로 잴 수 있어요.
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+    micContext = new (window.AudioContext || window.webkitAudioContext)();
+    await micContext.resume();
+    const meter = micContext.createAnalyser();
+    meter.fftSize = 2048;
+    micContext.createMediaStreamSource(micStream).connect(meter);
+    const data = new Float32Array(meter.fftSize);
+    let sum = 0, count = 0;
+    if (quietMusic) await new Promise(resolve => setTimeout(resolve, 400));   // 음악 울림이 사라질 때까지 잠깐 기다려요.
+    const end = performance.now() + 3000;
+    // 0.1초마다 소리 크기를 재서 더합니다.
+    while (performance.now() < end) {
+      showCalibration(`조용히 기다려 주세요… ${Math.ceil((end - performance.now()) / 1000)}초 남았어요.`);
+      meter.getFloatTimeDomainData(data);
+      let squares = 0;
+      for (const x of data) squares += x * x;
+      sum += Math.sqrt(squares / data.length);
+      count++;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const measured = sum / count;
+    ambient = Math.min(measured, AMBIENT_MAX);
+    try { localStorage.setItem(ambientKey, String(ambient)); }
+    catch { setNotice('보정값을 저장하지 못했어요. 브라우저 저장 공간 설정을 확인해 주세요.', true); }
+    showCalibration((measured > AMBIENT_MAX ? '주변이 아주 시끄러워서 최대값으로 맞췄어요. ' : '측정을 마쳤어요. ') +
+      `우리 방 평소 소리 ${ambient.toFixed(3)} → 이제 ${threshold().toFixed(3)}보다 크면 시끄럽다고 봐요.`);
+  } catch (error) {
+    const denied = error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError';
+    const message = denied ? '마이크 사용이 거절되었어요. 브라우저 주소창의 사이트 설정에서 마이크를 허용한 뒤 다시 시도해 주세요.' : '마이크를 시작할 수 없어요. 마이크 연결과 브라우저 설정을 확인해 주세요.';
+    setNotice(message, true);
+    showCalibration(message);
+  } finally {
+    // 측정이 끝나면 마이크를 바로 끕니다.
+    if (micStream) micStream.getTracks().forEach(t => t.stop());
+    if (micContext && micContext.state !== 'closed') micContext.close();
+    if (quietMusic) musicMaster.gain.setTargetAtTime(Number($('musicVolume').value) / 100 * 0.6, musicCtx.currentTime, 0.2);
+    calibrating = false;
+    $('startButton').disabled = running;
+    lockCalibration();
+  }
+}
+
+$('calibrateButton').addEventListener('click', calibrate);
+$('calibrateReset').addEventListener('click', () => {
+  if (running || calibrating) return;
+  ambient = 0;
+  try { localStorage.removeItem(ambientKey); } catch { /* 이번 화면에서만 되돌려요. */ }
+  showCalibration(`기본값으로 되돌렸어요. ${threshold().toFixed(3)}보다 크면 시끄럽다고 봐요.`);
+  lockCalibration();
+  $('calibrateButton').focus();
+});
+
 drawLevels();
+showCalibration();
+lockCalibration();
 renderBuildings();
 renderHistory();
 
@@ -1283,6 +1980,7 @@ function updateStudyTime() {
     c.plan = null;
     saveStudy();
     renderStudy();
+    setTimeout(() => playSfx('chime'), 0);
   }
 }
 
@@ -1543,23 +2241,52 @@ function medalArt(mark, color) {
     rect(5, 0, 4, 7, '#f2502a') + rect(11, 0, 4, 7, '#3b82f6') + figure([[2, 5, 16, 18, color, 5]]) + dots + `</svg>`;
 }
 
-function dexTile(open, art, name, hint) {
+function dexTile(open, art, name, hint, rarity, extra = '') {
   const tile = document.createElement('div');
   tile.className = 'dex-tile' + (open ? '' : ' locked');
-  tile.innerHTML = `<span class="dex-art">${art}</span><strong></strong><small></small>`;
+  // 등급이 있으면 왼쪽 위에 등급 딱지를 붙입니다. (못 얻은 칸도 등급은 보여 줘요)
+  tile.innerHTML = (rarity ? `<span class="rar rar-${rarity}">${rarityName(rarity)}</span>` : '') + extra +
+    `<span class="dex-art">${art}</span><strong></strong><small></small>`;
   tile.querySelector('strong').textContent = open ? name : '???';
   tile.querySelector('small').textContent = open ? new Date(open).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' }) + ' 획득' : hint;
   return tile;
 }
 
+// 완공한 건축물 도감 목록: 대표 건물 8종 + 합체 요새 3종 + 하늘섬 왕궁 + 비행선 (key는 도감 저장 이름)
+const BUILD_DEX = [
+  ...LINES.map(l => ({ key: l.key, name: l.name, rarity: l.rarity, hint: '자리에서 4단까지 키우면 완공', art: () => withEra('medieval', () => signatureArt(l, 4)) })),
+  ...PAIR_NAMES.map((name, k) => ({ key: 'pair' + k, name, hint: k < 2 ? '대표 건물 두 채를 합체' : '넓은 화면(6칸)에서 세 번째 합체',
+    art: () => withEra('medieval', () => pairArt({ k, a: LINES[(2 * k) % LINES.length], b: LINES[(2 * k + 1) % LINES.length] })) })),
+  { key: 'grand', name: '하늘섬 왕궁', hint: '하늘섬을 5단계까지 키우기', art: () => withEra('future', () => grandArt(5)) },
+  { key: 'airship', name: '비행선', hint: '도시가 아주 커지면 하늘에 떠요', art: () => {
+    // 비행선은 그림이 작아서 칸을 꽉 채우지 않게 둘레에 여백을 둡니다.
+    const a = withEra('future', () => airshipArt('#ef5a43'));
+    return { w: a.w + 16, h: a.h + 20, art: `<g transform="translate(8 10)">${a.art}</g>` };
+  } }
+];
+
 function renderDex() {
   $('dexEras').replaceChildren(...eras.map(e => dexTile(dex.eras[e.key],
     `<svg class="era-thumb sky-${e.key}" viewBox="0 0 80 46" shape-rendering="crispEdges" aria-hidden="true">${landmarkArt[e.key]}</svg>`,
     e.name, `건물 ${e.from}채에서 열려요`)));
-  $('dexMonsters').replaceChildren(...Object.entries(monsters).map(([k, m]) => dexTile(dex.monsters[k], monsterFace(k), m.name, '시끄러울 때 만나요')));
+  // 괴물: 황금 괴물을 만난 적이 있으면 금별을 달아 줍니다.
+  // 등급 순서(일반 → 신화 → 비밀)로 정렬해서 보여 줍니다.
+  const order = m => m.secret ? 99 : RARITY.findIndex(r => r.key === m.rarity);
+  $('dexMonsters').replaceChildren(...[...monsterList].sort((a, b) => order(a) - order(b)).map(m => dexTile(dex.monsters[m.kind], monsterFace(m.kind), m.name,
+    m.secret ? '비밀이에요' : '시끄러울 때 만나요', m.rarity, dex.golden[m.kind] ? '<span class="gold-star" title="황금 버전 발견">★</span>' : '')));
+  // 완공한 건축물: 기존 픽셀 그림 함수(signatureArt, pairArt, grandArt, airshipArt)를 그대로 써서 칸을 그려요.
+  $('dexBuildings').replaceChildren(...BUILD_DEX.map(b => {
+    const {w, h, art} = b.art();
+    return dexTile(dex.buildings[b.key], `<svg viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" aria-hidden="true">${art}</svg>`, b.name, b.hint, b.rarity);
+  }));
+  $('dexPeople').replaceChildren(...PEOPLE.map(p => dexTile(dex.people[p.kind], citizenSvg(p.kind), p.name, '건물을 지으면 이사 와요', p.rarity)));
   $('dexBadges').replaceChildren(...badgeList.map(b => dexTile(dex.badges[b.key], medalArt(b.mark, b.color), b.name, b.how)));
-  const got = Object.keys(dex.eras).length + Object.keys(dex.monsters).length + Object.keys(dex.badges).length;
-  $('dexCount').textContent = `${got} / ${eras.length + Object.keys(monsters).length + badgeList.length}`;
+  $('dexEggs').replaceChildren(...EGGS.map(e => dexTile(dex.eggs[e.key], medalArt(e.mark, e.color), e.name, e.hint)));
+  // 총 개수: 목록에 있는 칸 중 얻은 것만 셉니다. (예전 저장값에 목록에 없는 키가 있어도 개수가 틀리지 않게)
+  const groups = [[eras, 'eras', e => e.key], [monsterList, 'monsters', m => m.kind], [BUILD_DEX, 'buildings', b => b.key],
+    [PEOPLE, 'people', p => p.kind], [badgeList, 'badges', b => b.key], [EGGS, 'eggs', e => e.key]];
+  const got = groups.reduce((sum, [list, g, key]) => sum + list.filter(item => dex[g][key(item)]).length, 0);
+  $('dexCount').textContent = `${got} / ${groups.reduce((sum, [list]) => sum + list.length, 0)}`;
 }
 
 // 주소의 #이름으로 화면을 골라 새로고침과 뒤로 가기에서도 같은 메뉴를 엽니다.
@@ -1589,7 +2316,7 @@ showView(viewFromAddress());
 // 화면을 어둡게 하고 설명할 곳만 밝게 비춘 뒤, 옆에 설명 카드를 띄웁니다.
 const tourKey = 'quiet-city-tour-done';
 const tourSteps = [
-  { target: '.picker', title: '괴물을 골라요', text: '시끄러울 때 쳐들어올 괴물이에요. 처음 만난 괴물은 도감에 등록돼요.' },
+  { target: '.picker', title: '괴물 출현표', text: '시끄러우면 이 확률대로 괴물이 와요. 아직 못 만난 괴물은 ???로 가려져 있어요.' },
   { target: '.level-row', title: '난이도를 정해요', text: '어려울수록 작은 소리에도 괴물이 오고, 더 빨리 부숴요. 처음엔 보통을 추천해요.' },
   { target: '.task-row', title: '지금 하는 일을 골라요', text: '공부 계획에 적은 할 일을 고르면, 그 일에 집중한 시간이 따로 쌓여요.' },
   { target: '#startButton', title: '집중을 시작해요', text: '누르고 마이크를 허용하면 끝! 조용히 공부하는 동안 도시가 자라요.' }
@@ -1662,6 +2389,172 @@ $('tour').addEventListener('keydown', event => {
     else if (!event.shiftKey && i === buttons.length - 1) { event.preventDefault(); buttons[0].focus(); }
   }
 });
+
+// ══ 주민 ══════════════════════════════════════════════════════
+// 건물이 생길 때 확률로 주민이 이사 와서 길을 걸어 다닙니다. 등급표는 괴물과 같아요.
+const PEOPLE = [
+  { kind: 'student', name: '학생', rarity: 'common', shirt: '#3b82f6', pants: '#334155', hair: '#3a2a20' },
+  { kind: 'merchant', name: '상인', rarity: 'common', shirt: '#e8c26a', pants: '#7a4a2a', hair: '#5b3a29' },
+  { kind: 'mail', name: '우체부', rarity: 'rare', shirt: '#ef5a43', pants: '#2c3e50', hair: '#2a1d18' },
+  { kind: 'gardener', name: '정원사', rarity: 'rare', shirt: '#4f9a5a', pants: '#6b4226', hair: '#e8c26a' },
+  { kind: 'knight', name: '기사', rarity: 'epic', shirt: '#b8c4d4', pants: '#8b96a8', hair: '#b8c4d4' },
+  { kind: 'wizard', name: '마법사', rarity: 'epic', shirt: '#2b8f9a', pants: '#1d4f57', hair: '#f4f6ff' },
+  { kind: 'captain', name: '선장', rarity: 'legendary', shirt: '#c8323f', pants: '#1f2233', hair: '#1f2233' },
+  { kind: 'ninja', name: '닌자', rarity: 'legendary', shirt: '#26283a', pants: '#26283a', hair: '#26283a' },
+  { kind: 'king', name: '왕', rarity: 'mythic', shirt: '#c8323f', pants: '#7a1f2a', hair: '#f2c94c' },
+  { kind: 'astronaut', name: '우주비행사', rarity: 'mythic', shirt: '#f4f6ff', pants: '#dfe7f2', hair: '#f4f6ff' }
+];
+
+// 주민 그림(오른쪽을 봄, 9×15칸): 머리 · 몸 · 다리에 종류마다 모자나 소품을 더합니다.
+function citizenArt(kind) {
+  const p = PEOPLE.find(x => x.kind === kind);
+  const SKIN = '#f1c9a0';
+  let a = rect(3, 12, 1, 3, p.pants) + rect(5, 12, 1, 3, p.pants) + figure([[2, 7, 5, 6, p.shirt, 1], [2, 2, 5, 5, SKIN, 1]]) +
+    rect(5, 4, 1, 1, INK) + rect(2, 2, 5, 1, p.hair);
+  if (kind === 'student') a += rect(1, 8, 1, 4, '#ef5a43');                                       // 책가방
+  if (kind === 'merchant') a += rect(2, 10, 5, 3, '#fff7ea') + rect(1, 1, 7, 1, '#7a4a2a');       // 앞치마, 모자
+  if (kind === 'mail') a += rect(2, 0, 5, 2, '#ef5a43') + rect(6, 9, 2, 3, '#a0663c');            // 모자, 가방
+  if (kind === 'gardener') a += rect(0, 1, 9, 1, '#e8c26a') + rect(2, 0, 5, 1, '#e8c26a') + rect(7, 6, 1, 7, '#7a4a2a'); // 밀짚모자, 삽
+  if (kind === 'knight') a += figure([[2, 1, 5, 5, '#b8c4d4', 1]]) + rect(5, 3, 2, 1, INK) + rect(4, 0, 1, 1, '#ef5a43') + rect(7, 5, 1, 8, '#dfe7f2'); // 투구, 칼
+  if (kind === 'wizard') a += stairs(4, 3, 4, '#2b8f9a') + rect(0, 2, 9, 1, '#2b8f9a') + rect(7, 4, 1, 10, '#a0663c') + rect(7, 3, 1, 1, '#7ff0ff'); // 고깔, 지팡이
+  if (kind === 'captain') a += rect(1, 0, 7, 2, '#1f2233') + rect(3, 0, 3, 1, GOLD) + rect(2, 8, 5, 1, GOLD);   // 삼각모, 금단추
+  if (kind === 'ninja') a += rect(2, 2, 5, 2, '#26283a') + rect(2, 5, 5, 2, '#26283a') + rect(1, 3, 1, 2, '#ef5a43'); // 두건, 띠
+  if (kind === 'king') a += rect(2, 0, 5, 2, GOLD) + rect(2, -1, 1, 1, GOLD) + rect(4, -1, 1, 1, GOLD) + rect(6, -1, 1, 1, GOLD) + rect(1, 7, 1, 6, '#fff7ea') + rect(7, 7, 1, 6, '#fff7ea'); // 왕관, 망토
+  if (kind === 'astronaut') a += `<g opacity=".7">${blob(1, 0, 7, 7, '#bfefff', 2)}</g>` + rect(3, 9, 3, 2, '#ef5a43');   // 헬멧, 휘장
+  return a;
+}
+const citizenSvg = kind => `<svg class="pix" viewBox="0 -1 9 16" style="--w:9;--h:16" shape-rendering="crispEdges" aria-hidden="true">${citizenArt(kind)}</svg>`;
+
+// 주민들을 길 위에 그립니다. 각자 정해진 구간을 왔다 갔다 걸어요.
+function renderPeople() {
+  const layer = $('people');
+  layer.replaceChildren();
+  const width = sceneWidth || $('scene').clientWidth || 600;
+  citizens.forEach((kind, i) => {
+    const p = PEOPLE.find(x => x.kind === kind);
+    if (!p) return;
+    const node = document.createElement('div');
+    node.className = `citizen rar-glow-${p.rarity}`;
+    node.innerHTML = citizenSvg(kind);
+    const start = 10 + fixedRandom(i + citySeed * 7) * (width - 90);
+    node.style.left = start + 'px';
+    node.style.setProperty('--d', (30 + fixedRandom(i + 5) * 60) + 'px');
+    node.style.setProperty('--t', (6 + fixedRandom(i + 9) * 6) + 's');
+    node.style.animationDelay = (-fixedRandom(i + 2) * 6) + 's';
+    layer.append(node);
+  });
+}
+
+// 이사 오기: 등급표대로 주민 한 명을 뽑아 도시에 더하고 도감에 올립니다.
+function moveIn() {
+  const p = rollFrom(PEOPLE);
+  citizens.push(p.kind);
+  if (citizens.length > 12) citizens.shift();   // 너무 붐비면 가장 오래된 주민이 이사 가요.
+  saveCity();
+  renderPeople();
+  const isNew = unlock('people', p.kind);
+  showToast(`${rarityName(p.rarity)} 주민 ${p.name}${isNew ? '(새 발견!)' : ''}이 이사 왔어요`);
+}
+
+// ══ 이스터에그 ═════════════════════════════════════════════════
+const EGGS = [
+  { key: 'golden', name: '황금 괴물', hint: '비밀이에요. 우연히 찾아보세요', mark: 'S', color: '#e0a91b' },
+  { key: 'stars', name: '한밤의 별똥별', hint: '비밀이에요. 우연히 찾아보세요', mark: '?', color: '#3f6fb5' },
+  { key: 'secret', name: '숨은 대왕', hint: '비밀이에요. 우연히 찾아보세요', mark: '!', color: '#f2a65a' },
+  { key: 'talk', name: '괴물의 속마음', hint: '비밀이에요. 우연히 찾아보세요', mark: '?', color: '#2fa3b5' },
+  { key: 'festival', name: '축제의 밤', hint: '비밀이에요. 우연히 찾아보세요', mark: '!', color: '#ef5a43' }
+];
+
+// 말풍선: 괴물(또는 다른 것) 머리 위에 잠깐 띄웁니다.
+function speak(text) {
+  const bubble = document.createElement('div');
+  bubble.className = 'speech';
+  bubble.textContent = text;
+  const monster = $('monster');
+  bubble.style.left = parseFloat(monster.style.left || 0) + monster.offsetWidth * 0.3 + 'px';
+  bubble.style.bottom = 32 + monster.offsetHeight + 6 + 'px';
+  $('world').append(bubble);
+  setTimeout(() => bubble.remove(), 2800);
+}
+
+// 1) 시간 이스터에그: 자정(0시 0분)이나 3시 33분에 집중 중이면 별똥별이 쏟아져요.
+let lastEggMinute = -1;
+function checkTimeEgg() {
+  const now = new Date(), hm = now.getHours() * 100 + now.getMinutes();
+  if ((hm === 0 || hm === 333) && lastEggMinute !== hm) {
+    lastEggMinute = hm;
+    meteorShower();
+    unlock('eggs', 'stars', '한밤의 별똥별');
+  }
+}
+function meteorShower() {
+  showToast('별똥별이 쏟아져요! 소원을 빌어 보세요');
+  if (reducedMotion.matches) return;
+  const scene = $('scene');
+  for (let i = 0; i < 14; i++) {
+    const star = document.createElement('i');
+    star.className = 'meteor';
+    star.style.left = scene.clientWidth * (0.2 + Math.random() * 0.8) + 'px';
+    star.style.top = scene.clientHeight * Math.random() * 0.3 + 'px';
+    $('world').append(star);
+    star.animate([{ transform: 'translate(0,0)', opacity: 0 }, { opacity: 1, offset: .15 }, { transform: 'translate(-160px, 90px)', opacity: 0 }],
+      { duration: 1200, delay: i * 260, easing: 'steps(10, end)', fill: 'backwards' }).finished.then(() => star.remove());
+  }
+}
+
+// 2) 숨은 클릭: 로고를 4초 안에 10번 누르면 비밀 괴물 '냥냥 대왕'이 잠깐 얼굴을 내밀어요.
+let logoClicks = [];
+document.querySelector('.logo').addEventListener('click', () => {
+  const now = Date.now();
+  logoClicks = logoClicks.filter(t => now - t < 4000).concat(now);
+  if (logoClicks.length < 10) return;
+  logoClicks = [];
+  unlock('eggs', 'secret', '숨은 대왕');
+  if ($('scene').classList.contains('noisy')) { secretNext = true; return showToast('다음에 오는 괴물은… 쉿!'); }
+  monsterKind = 'cat';
+  drawMonster();
+  unlock('monsters', 'cat', '냥냥 대왕');
+  const monster = $('monster');
+  monster.className = 'monster arriving';
+  setTimeout(() => speak('냥… 들켰다! 비밀로 해 줘'), 1000);
+  setTimeout(() => { if (!$('scene').classList.contains('noisy')) monster.className = 'monster leaving'; }, 4200);
+});
+
+// 3) 괴물 말 걸기: 괴물을 3초 안에 5번 누르면 속마음을 말해요.
+const monsterLines = ['사실 나도 시험 기간이야…', '조용하면 나도 졸려…', '너 공부 잘하고 있어. 비밀이야!',
+  '부수는 거 사실 별로 안 좋아해…', '도감 다 모으면 좋은 일이 생길걸?'];
+let monsterClicks = [];
+$('monster').addEventListener('click', () => {
+  const now = Date.now();
+  monsterClicks = monsterClicks.filter(t => now - t < 3000).concat(now);
+  if (monsterClicks.length < 5) return;
+  monsterClicks = [];
+  speak(monsterLines[Math.floor(Math.random() * monsterLines.length)]);
+  unlock('eggs', 'talk', '괴물의 속마음');
+});
+
+// 4) 비밀 코드: ↑↑↓↓←→←→ 를 누르면 8초 동안 축제 모드(무지개빛 도시 + 불꽃놀이)
+const secretCode = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight'];
+let codeIndex = 0;
+document.addEventListener('keydown', event => {
+  const typing = event.target instanceof Element && event.target.closest('input, select, textarea');
+  if (typing) return;   // 글자를 입력하는 중에는 무시
+  codeIndex = event.key === secretCode[codeIndex] ? codeIndex + 1 : (event.key === secretCode[0] ? 1 : 0);
+  if (codeIndex < secretCode.length) return;
+  codeIndex = 0;
+  festival();
+});
+function festival() {
+  unlock('eggs', 'festival', '축제의 밤');
+  showToast('축제 모드! 도시가 신났어요');
+  if (reducedMotion.matches) return;
+  const scene = $('scene');
+  scene.classList.add('festival');
+  for (let k = 0; k < 6; k++) setTimeout(() => fireworks(2, 0), k * 1200);
+  setTimeout(() => scene.classList.remove('festival'), 8000);
+}
+
+renderPeople();
 
 dexReady = true;
 renderDex();
@@ -1863,8 +2756,9 @@ async function toggleMusic() {
 }
 
 // 지금 스피커로 나가는 음악의 크기(RMS). 꺼져 있으면 0.
+// 지금 스피커로 나가는 공부 음악 + 효과음의 크기(RMS). 아무 소리도 안 나면 0에 가까워요.
 function musicLevel() {
-  if (!musicOn || !musicAnalyser) return 0;
+  if (!musicAnalyser) return 0;
   musicAnalyser.getFloatTimeDomainData(musicLevelData);
   let sum = 0;
   for (const x of musicLevelData) sum += x * x;
@@ -1889,3 +2783,122 @@ $('musicNext').addEventListener('click', () => startTrack((trackIndex + 1) % pla
 $('musicVolume').addEventListener('input', () => {
   if (musicMaster) musicMaster.gain.setTargetAtTime(Number($('musicVolume').value) / 100 * 0.6, musicCtx.currentTime, 0.05);
 });
+
+
+// ══ 8비트 효과음 ═══════════════════════════════════════════════
+// 음원 파일 없이 Web Audio로 직접 만듭니다. 효과음은 공부 음악과 같은 길(musicAnalyser)로 나가서
+// withoutMusic()이 그 크기를 알고 마이크 소리에서 빼 줍니다. → 효과음 때문에 괴물이 깨지 않아요.
+let sfxGain = null;
+
+// 오디오 준비: 공부 음악 길을 만들고(없으면), 효과음 볼륨 노드를 분석기(musicAnalyser)에 연결합니다.
+function ensureSfx() {
+  if (!musicCtx) setupMusic();
+  if (!sfxGain) {
+    sfxGain = musicCtx.createGain();
+    sfxGain.gain.value = 0.22;            // 너무 크지 않게, 부드럽게
+    sfxGain.connect(musicAnalyser);      // 분석기를 거쳐 스피커로 나가요(크기가 함께 측정됨)
+  }
+  if (musicCtx.state === 'suspended') musicCtx.resume();
+  return musicCtx.state !== 'closed';
+}
+
+// 음 하나: 파형(type), 주파수(freq), 시작 시각, 길이, 크기. 짧게 치고 빠르게 줄어드는 8비트 소리.
+function blip(type, freq, start, length, volume = 1, slideTo) {
+  const osc = musicCtx.createOscillator();
+  const env = musicCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, start);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, start + length);
+  env.gain.setValueAtTime(0.0001, start);
+  env.gain.exponentialRampToValueAtTime(volume, start + 0.008);
+  env.gain.exponentialRampToValueAtTime(0.0001, start + length);
+  osc.connect(env).connect(sfxGain);
+  osc.start(start);
+  osc.stop(start + length + 0.05);
+}
+
+// 바스락 잡음(무너질 때 먼지 소리): 짧은 무작위 소리를 낮은 음만 남기고 거릅니다.
+function rumble(start, length, volume) {
+  const buffer = musicCtx.createBuffer(1, Math.floor(musicCtx.sampleRate * length), musicCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+  const noise = musicCtx.createBufferSource();
+  const filter = musicCtx.createBiquadFilter();
+  const env = musicCtx.createGain();
+  noise.buffer = buffer;
+  filter.type = 'lowpass';
+  filter.frequency.value = 500;
+  env.gain.value = volume;
+  noise.connect(filter).connect(env).connect(sfxGain);
+  noise.start(start);
+}
+
+const hz = n => 440 * 2 ** ((n - 69) / 12);   // MIDI 번호 → 주파수(Hz)
+
+function playSfx(kind) {
+  if (!sfxOn) return;                       // 효과음을 끄면 어떤 상황에서도 소리를 내지 않아요.
+  try { if (!ensureSfx()) return; } catch { return; }
+  const t = musicCtx.currentTime + 0.02;
+  if (kind === 'build') {
+    // 건물 1채 완공: 도-미-솔 짧은 상승음
+    [72, 76, 79].forEach((n, i) => blip('square', hz(n), t + i * 0.06, 0.09, 0.5));
+  } else if (kind === 'fanfare') {
+    // 대표 건물·합체·하늘섬 완공: 빰-빰-빰-빠~ 짧은 팡파르 (네모파 멜로디 + 세모파 화음)
+    [[67, 0, .1], [72, 0.1, .1], [76, 0.2, .1], [79, 0.3, .45]].forEach(([n, at, len]) => {
+      blip('square', hz(n), t + at, len, 0.45);
+      blip('triangle', hz(n - 12), t + at, len, 0.35);
+    });
+    blip('triangle', hz(84), t + 0.3, 0.45, 0.25);
+  } else if (kind === 'thud') {
+    // 괴물이 건물을 무너뜨릴 때: 낮게 떨어지는 쿵 + 먼지 소리
+    blip('triangle', 140, t, 0.35, 0.9, 40);
+    blip('square', 70, t, 0.18, 0.25, 35);
+    rumble(t + 0.02, 0.45, 0.6);
+  } else if (kind === 'chime') {
+    // 타이머 종료: 맑은 종소리 두 번 (높은 사인파 + 한 옥타브 위 배음이 천천히 사라짐)
+    [[88, 0], [84, 0.45]].forEach(([n, at]) => {
+      blip('sine', hz(n), t + at, 1.4, 0.6);
+      blip('sine', hz(n + 12), t + at, 0.7, 0.2);
+      blip('triangle', hz(n - 12), t + at, 0.5, 0.15);
+    });
+  }
+}
+
+// 브라우저는 사람이 한 번 누르기 전에는 소리를 막아 둬요. 첫 클릭·키 입력 때 오디오를 깨워 둡니다.
+function wakeAudio() {
+  if (sfxOn) { try { ensureSfx(); } catch { /* 소리를 못 켜도 앱은 그대로 동작해요. */ } }
+}
+document.addEventListener('pointerdown', wakeAudio, { once: true });
+document.addEventListener('keydown', wakeAudio, { once: true });
+
+// 효과음 켜기/끄기 버튼
+function showSfxToggle() {
+  $('sfxToggle').textContent = sfxOn ? '효과음 켜짐' : '효과음 꺼짐';
+  $('sfxToggle').setAttribute('aria-pressed', String(sfxOn));
+  $('sfxHint').textContent = sfxOn ? '건물 완공, 무너짐, 타이머 종료 때 8비트 소리가 나요. 소음으로 세지 않아요.' : '효과음이 꺼져 있어요. 어떤 소리도 나지 않아요.';
+}
+$('sfxToggle').addEventListener('click', () => {
+  sfxOn = !sfxOn;
+  try { localStorage.setItem(sfxKey, sfxOn ? 'on' : 'off'); } catch { /* 이번 화면에서만 기억해요. */ }
+  showSfxToggle();
+  if (sfxOn) playSfx('build');   // 켰을 때 어떤 소리인지 한 번 들려줘요.
+});
+showSfxToggle();
+
+
+// ══ 민감도 조절 ═══════════════════════════════════════════════
+// 슬라이더를 움직이면 바로 기준이 바뀌어요(집중 중에도 가능). 위쪽 '주변 소리' 막대의 노란 선이 바로 그 기준이에요.
+function showSensitivity() {
+  const s = SENSITIVITY[sensitivity];
+  $('sensitivity').value = sensitivity;
+  $('sensitivity').setAttribute('aria-valuetext', s.name);
+  $('sensitivityName').textContent = s.name;
+  $('sensitivityHint').textContent = `지금 기준 ${threshold().toFixed(3)} · 말할 때 '주변 소리' 막대가 노란 선을 넘으면 괴물이 와요.`;
+}
+$('sensitivity').addEventListener('input', () => {
+  sensitivity = Number($('sensitivity').value);
+  try { localStorage.setItem(sensitivityKey, String(sensitivity)); } catch { /* 이번 화면에서만 기억해요. */ }
+  showSensitivity();
+  if (!calibrating) showCalibration();   // 주변 소음 안내의 기준값도 같이 바뀌어요.
+});
+showSensitivity();
