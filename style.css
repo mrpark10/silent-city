@@ -392,6 +392,7 @@ h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
 .noise-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .noise-actions .secondary { padding: 10px 16px; font-size: 15px; }
 .noise-row .level-hint { grid-column: 2; }
+.noise-row .site-list { grid-column: 2; margin: 0; }
 /* 민감도 슬라이더: 양끝에 '둔감·예민', 오른쪽에 지금 단계 이름 */
 .sens-control { display: flex; align-items: center; gap: 10px; }
 .sens-control input { flex: 1; max-width: 320px; accent-color: var(--accent); }
@@ -556,6 +557,48 @@ button:disabled { background: var(--soft); color: #9aa1ad; border: 1px solid var
 .music.playing .eq i:nth-child(4) { animation-delay: -.45s; }
 @keyframes eq { to { height: 18px; } }
 
+.level-hint.warn { color: #b45309; font-weight: 700; }
+#micSelect { max-width: 100%; }
+
+.site-form { display: flex; gap: 8px; max-width: 420px; }
+.site-form input { flex: 1; min-width: 0; padding: 10px 12px; font: inherit; font-size: 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); color: var(--text); }
+.site-form .secondary { padding: 10px 16px; font-size: 15px; }
+.site-list { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 8px 0 0; }
+.site-list:empty { display: none; }
+.site-list li { display: inline-flex; align-items: center; gap: 4px; padding: 4px 4px 4px 12px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); font-size: 14px; }
+.site-list button { min-width: 28px; min-height: 28px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+.site-list button:hover { background: var(--line); }
+.level-hint.ok { color: #15803d; font-weight: 700; }
+
+.goal-custom { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
+.goal-custom[hidden] { display: none; }
+.goal-custom input { width: 84px; padding: 9px 10px; font: inherit; font-size: 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); color: var(--text); }
+
+/* ── 공부 방식(종이/노트북)과 출석 체크 ── */
+.study-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }
+.study-mode button { display: grid; gap: 2px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); font: inherit; text-align: center; cursor: pointer; }
+.study-mode button b { font-size: 15px; }
+.study-mode button small { color: var(--muted); font-size: 12px; }
+.study-mode button[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.study-mode button:disabled { cursor: not-allowed; opacity: .6; }
+.study-mode button[aria-checked="true"]:disabled { opacity: 1; }
+.check-in { position: absolute; z-index: 8; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; gap: 8px; justify-items: center;
+  width: max-content; max-width: calc(100% - 24px); padding: 16px 22px; border-radius: 18px; background: #fff; color: var(--text); box-shadow: 0 10px 30px #0f172a40; text-align: center; }
+.check-in[hidden] { display: none; }
+.check-in strong { font-size: 16px; }
+.check-in .primary { white-space: nowrap; }
+.check-in .primary { padding: 10px 16px; font-size: 15px; }
+.check-in span { color: var(--muted); font-size: 13px; }
+.check-in-form { display: flex; gap: 6px; width: min(340px, 100%); }
+.check-in-form input { flex: 1; min-width: 0; padding: 10px 12px; font: inherit; font-size: 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); color: var(--text); }
+.check-in.wrong input { border-color: #c2361a; }
+.face-down { position: absolute; z-index: 8; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; gap: 6px; justify-items: center;
+  width: max-content; max-width: calc(100% - 24px); padding: 14px 18px; border-radius: 18px; background: #fff; box-shadow: 0 10px 30px #0f172a40; text-align: center; }
+.face-down[hidden] { display: none; }
+.face-down strong { font-size: 15px; }
+.face-down span { color: var(--muted); font-size: 13px; }
+.check-in.late span { color: #c2361a; font-weight: 700; }
+
 /* ── 프로필 ── 윗줄의 얼굴+이름 버튼과 가운데에 뜨는 프로필 창 */
 .profile-chip { display: inline-flex; align-items: center; gap: 8px; padding: 3px 12px 3px 3px; border: 1px solid var(--line); border-radius: 999px;
   background: var(--card); color: var(--text); font: inherit; font-size: 15px; font-weight: 700; cursor: pointer; }
@@ -600,6 +643,10 @@ button:disabled { background: var(--soft); color: #9aa1ad; border: 1px solid var
   .game > .card-head { order: -4; }
   .game .city-scene { order: -3; }
   .game .controls { order: -2; }
+  .game .study-mode { order: -2; margin-top: 10px; }
+  .check-in { padding: 12px 16px; gap: 6px; }
+  .check-in span { font-size: 12px; }
+  .study-mode button small { font-size: 11px; }
   .game .notice { order: -1; margin-bottom: 4px; }
   .report-tiles { grid-template-columns: 1fr 1fr; }
   .dex-grid.eras { grid-template-columns: repeat(3, 1fr); }
@@ -622,6 +669,7 @@ button:disabled { background: var(--soft); color: #9aa1ad; border: 1px solid var
   .level-hint { grid-column: 1; }
   .noise-row { grid-template-columns: 1fr; }
   .noise-row .level-hint { grid-column: 1; }
+  .noise-row .site-list { grid-column: 1; }
   .study-plan form { grid-template-columns: 1fr 96px; }
   .study-plan form button { grid-column: 1 / -1; }
 }

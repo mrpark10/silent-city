@@ -45,7 +45,20 @@ let level = LEVELS[levelKind];
 const goalKey = pkey('quiet-city-goal');   // 프로필마다 따로
 const GOALS = [0, 10, 25, 50, 90];
 let goalMinutes = 25;
-try { const g = Number(localStorage.getItem(goalKey)); if (localStorage.getItem(goalKey) !== null && GOALS.includes(g)) goalMinutes = g; } catch { /* 25분으로 시작해요. */ }
+// 목표는 0(없음) 또는 1~300분 사이 정수만 받아요(직접 쓰기도 같은 범위).
+const validGoal = g => Number.isInteger(g) && g >= 0 && g <= 300;
+try { const g = Number(localStorage.getItem(goalKey)); if (localStorage.getItem(goalKey) !== null && validGoal(g)) goalMinutes = g; } catch { /* 25분으로 시작해요. */ }
+// 공부 방식: 'paper'(종이 공부: 다른 창에 오래 가면 딴짓) / 'laptop'(노트북 공부: 창은 자유, 대신 가끔 출석 체크)
+const modeKey = pkey('quiet-city-mode');   // 프로필마다 따로
+let studyMode = 'paper';
+try { if (localStorage.getItem(modeKey) === 'laptop') studyMode = 'laptop'; } catch { /* 종이 공부로 시작해요. */ }
+const AWAY_GRACE = 10;        // 종이 공부: 다른 창에 이만큼(초) 넘게 있으면 딴짓으로 봐요.
+let awaySince = null;         // 이 화면을 떠난 시각(performance.now). 화면에 있으면 null
+let awayTotal = 0;            // 이번 집중에서 딴짓한 시간(초)
+const CHECK_MIN = 10 * 60, CHECK_MAX = 20 * 60, CHECK_WAIT = 90;   // 노트북 공부: 출석 체크 간격(초)과 기다리는 시간
+let sessionMemos = [];        // 출석 체크 때 적은 '방금 공부한 내용'(기록에 함께 남아요)
+let nextCheck = 0;            // 다음 출석 체크가 뜨는 집중 시간(초)
+let checkShownAt = null;      // 출석 체크가 뜬 집중 시간(초). 안 떠 있으면 null
 let goalCheered = false;    // 이번 집중에서 '목표 달성' 알림을 이미 띄웠는지
 let penaltyNow = false;     // 벌칙으로 무너지는 중인지(괴물 없이 건물이 무너지는 연출)
 const sfxKey = 'quiet-city-sfx';
@@ -1586,6 +1599,13 @@ function renderHistory() {
     count.className = 'history-count';
     count.textContent = `건물 ${item.buildings}채`;
     info.append(date, detail);
+    // 노트북 공부 때 출석 체크로 적은 '방금 공부한 내용'
+    if (Array.isArray(item.notes) && item.notes.length) {
+      const notes = document.createElement('div');
+      notes.className = 'history-detail';
+      notes.textContent = '📝 ' + item.notes.filter(n => typeof n === 'string').join(' · ');
+      info.append(notes);
+    }
     row.append(info, count);
     list.appendChild(row);
   });
@@ -1624,8 +1644,13 @@ function advance(now) {
   const delta = (now - lastTime) / 1000;
   lastTime = now;
   elapsed = (now - startedAt) / 1000;
+  // 노트북 뚜껑을 닫아 컴퓨터가 잠들었다 깨면 시간이 한꺼번에 흘러요. 그 시간에는 건물이 자라지도 부서지지도 않아요.
+  if (delta > 90) {
+    showToast(`컴퓨터가 ${Math.round(delta / 60)}분 동안 잠들어 있었어요. 그 시간은 빼고 셌어요`);
+    return;
+  }
   if (loud) damage(delta);
-  else if (loudSince === null) grow(delta);
+  else if (loudSince === null && awaySince === null && !missedCheck() && !phoneUp() && !guardStray()) grow(delta);
 }
 
 function sampleSound(now) {
@@ -1637,7 +1662,7 @@ function sampleSound(now) {
   average = average === null ? volume : average + 0.5 * (volume - average);
   // 한 번의 기침은 지나가게 하고, 이미 깨어난 괴물은 조금 더 조용해지면 재웁니다.
   if (loud) {
-    if (average < threshold() * 0.8) {
+    if (average < threshold() * 0.8 && !forcedMonster()) {
       loud = false;
       loudSince = null;
       loudTime = 0;
@@ -1663,7 +1688,7 @@ function draw() {
   $('soundBar').style.width = `${Math.min(100, (average || 0) / threshold() * 35)}%`;
   $('soundBar').classList.toggle('loud', loud);
   $('soundLabel').textContent = loud ? '시끄러워요!' : '고요해요';
-  $('status').textContent = loud ? '괴물이 나타났어요!' : '도시가 자라는 중';
+  $('status').textContent = loud ? (guardStray() ? '공부 사이트 밖이라 괴물이 왔어요!' : awaySince !== null ? '딴짓하는 사이 괴물이 왔어요!' : phoneUp() ? '휴대폰을 들어서 괴물이 왔어요!' : missedCheck() ? '출석 체크를 놓쳐서 괴물이 왔어요!' : '괴물이 나타났어요!') : '도시가 자라는 중';
   $('statusDot').className = loud ? 'loud' : 'active';
   showMonster(loud, average);
   setPixel('timer', formatTime(elapsed));
@@ -1686,6 +1711,8 @@ function tick() {
   const now = performance.now();
   advance(now);
   sampleSound(now);
+  watchFocus(now);
+  if (phoneGuardOn) showFaceDown();
   if (elapsed - lastSave >= 10) {
     saveRecord();
     lastSave = Math.floor(elapsed);
@@ -1710,10 +1737,11 @@ $('startButton').addEventListener('click', async () => {
   }
   starting = true;
   $('startButton').disabled = true;
+  await askTiltPermission();
   setNotice('마이크 사용 권한을 확인하고 있어요.');
   try {
     // 에코 제거를 켜 두면 스피커로 나온 공부 음악을 브라우저가 한 번 더 걸러 줍니다.
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+    stream = await openMic();
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     audioContext = new AudioContextClass();
     await audioContext.resume();
@@ -1740,6 +1768,13 @@ $('startButton').addEventListener('click', async () => {
     running = true;
     lockLevels(true);
     goalCheered = false;
+    awayTotal = 0;
+    sessionMemos = [];
+    awaySince = studyMode === 'paper' && isAway() ? performance.now() : null;
+    startPhoneGuard();
+    startGuard();
+    hideCheckIn();
+    nextCheck = randomCheckGap();
     if (goalMinutes > 0) setTimeout(() => showToast(`목표 ${goalMinutes}분! 그 전에 끝내면 건물 1채가 무너져요`), 600);
     $('endButton').disabled = false;
     setNotice('마이크는 소리의 크기만 확인해요. 소리는 녹음하거나 저장하지 않아요.');
@@ -1760,7 +1795,7 @@ function saveRecord() {
   if (elapsed < 10) return true;
   const history = getHistory().filter(item => item.date !== sessionDate);
   const task = study.plans.find(p => p.id === currentTask);
-  history.push({ date: sessionDate, elapsed: Math.floor(elapsed), buildings, level: levelKind, taskId: task ? task.id : undefined, taskTitle: task ? task.title : undefined });
+  history.push({ date: sessionDate, elapsed: Math.floor(elapsed), buildings, level: levelKind, taskId: task ? task.id : undefined, taskTitle: task ? task.title : undefined, notes: sessionMemos.length ? sessionMemos.slice(0, 12) : undefined });
   history.sort((a, b) => b.date.localeCompare(a.date));
   try {
     localStorage.setItem(storageKey, JSON.stringify(history.slice(0, HISTORY_LIMIT)));
@@ -1784,6 +1819,10 @@ function finishSession(lostMic = false) {
   const quitEarly = !lostMic && goalMinutes > 0 && elapsed >= 10 && elapsed < goalMinutes * 60;
   const penalty = Math.min(buildings, (fled ? 1 : 0) + (quitEarly ? 1 : 0));
   stopAudio();
+  hideCheckIn();
+  stopPhoneGuard();
+  stopGuard();
+  awaySince = null;
   window.removeEventListener('beforeunload', warnBeforeLeaving);
   if (penalty) {
     loud = false;
@@ -1816,7 +1855,7 @@ function finishSession(lostMic = false) {
     setNotice(`${why} 건물 ${penalty}채가 무너졌어요. 다음엔 끝까지 버텨 봐요!`, true);
     showToast(`벌칙! 건물 ${penalty}채가 무너졌어요`);
   } else if (saved) {
-    setNotice(elapsed < 10 ? '10초 이상 집중하면 기록이 남아요.' : '오늘의 도시를 기록했어요. 수고했어요!');
+    setNotice(elapsed < 10 ? '10초 이상 집중하면 기록이 남아요.' : '오늘의 도시를 기록했어요. 수고했어요!' + (awayTotal >= 1 ? ` (다른 창에 있던 시간 ${awayTotal < 60 ? Math.round(awayTotal) + '초' : minutesText(awayTotal)})` : ''));
   }
   afterSession();
 }
@@ -1875,6 +1914,9 @@ function lockLevels(locked) {
   $('levelPicker').querySelectorAll('button').forEach(b => { b.disabled = locked; });
   $('newCityButton').disabled = locked;   // 집중하는 동안에는 도시를 지울 수 없어요.
   $('goalSelect').disabled = locked;       // 목표를 낮춰서 빠져나가지 못하게 잠가요.
+  $('goalCustom').disabled = locked;
+  $('micSelect').disabled = locked;        // 집중 중에 마이크를 바꾸면 기준이 달라져요.
+  if (typeof showMode === 'function') showMode();   // 공부 방식도 집중 중에는 못 바꿔요.
   lockCalibration();
 }
 
@@ -1929,7 +1971,7 @@ async function calibrate() {
   if (quietMusic) musicMaster.gain.setTargetAtTime(0, musicCtx.currentTime, 0.05);
   try {
     // 집중할 때와 같은 설정으로 켜야 같은 기준으로 잴 수 있어요.
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } });
+    micStream = await openMic();
     micContext = new (window.AudioContext || window.webkitAudioContext)();
     await micContext.resume();
     const meter = micContext.createAnalyser();
@@ -2976,22 +3018,48 @@ showSensitivity();
 
 // ══ 집중 목표 ═════════════════════════════════════════════════
 function showGoal() {
-  $('goalSelect').value = String(goalMinutes);
+  const preset = GOALS.includes(goalMinutes) && !$('goalSelect').dataset.custom;
+  $('goalSelect').value = preset ? String(goalMinutes) : 'custom';
+  $('goalCustomBox').hidden = preset;
+  if (!preset && goalMinutes > 0 && document.activeElement !== $('goalCustom')) $('goalCustom').value = String(goalMinutes);
+  $('goalCustom').disabled = running;
   $('goalHint').textContent = goalMinutes
     ? `${goalMinutes}분 전에 끝내면 건물 1채가 무너져요. 괴물 앞에서 끝내면 1채 더! (집중 중에는 바꿀 수 없어요)`
     : '목표 없이 집중해요. 대신 괴물 앞에서 끝내면 건물 1채가 무너져요.';
 }
 $('goalSelect').addEventListener('change', () => {
   if (running) return showGoal();
-  goalMinutes = Number($('goalSelect').value);
+  if ($('goalSelect').value === 'custom') {
+    // 직접 쓰기: 칸을 보여 주고, 숫자를 적으면 그때 목표로 정해요.
+    $('goalSelect').dataset.custom = '1';
+    if (!$('goalCustom').value) $('goalCustom').value = String(goalMinutes || 40);
+    setGoal(Number($('goalCustom').value));
+    $('goalCustom').focus();
+    $('goalCustom').select();
+    return;
+  }
+  delete $('goalSelect').dataset.custom;
+  setGoal(Number($('goalSelect').value));
+});
+function setGoal(minutes) {
+  if (running) return showGoal();
+  goalMinutes = Math.min(300, Math.max(0, Math.round(minutes) || 0));
   try { localStorage.setItem(goalKey, String(goalMinutes)); } catch { /* 이번 화면에서만 기억해요. */ }
   showGoal();
+}
+$('goalCustom').addEventListener('change', () => {
+  const v = Number($('goalCustom').value);
+  if (!Number.isFinite(v) || v < 1) { $('goalCustom').value = String(goalMinutes || 40); return; }
+  const fixed = Math.min(300, Math.round(v));
+  $('goalCustom').value = String(fixed);
+  setGoal(fixed);
 });
+$('goalCustom').addEventListener('keydown', event => { if (event.key === 'Enter') $('goalCustom').blur(); });
 showGoal();
 
 // ══ 프로필 창 ══════════════════════════════════════════════════
 // 프로필을 바꾸면 저장 이름이 통째로 바뀌므로, 고른 뒤 페이지를 새로고침해서 그 사람의 기록으로 다시 그려요.
-const PROFILE_BASES = ['quiet-city-history', 'quiet-city-level', 'quiet-city-goal', 'quiet-city-current', 'quiet-city-monster', 'quiet-city-dex', 'quiet-city-study-v1'];
+const PROFILE_BASES = ['quiet-city-history', 'quiet-city-level', 'quiet-city-goal', 'quiet-city-current', 'quiet-city-monster', 'quiet-city-dex', 'quiet-city-study-v1', 'quiet-city-mode', 'quiet-city-sites'];
 const keyFor = (base, id) => (id === 'me' ? base : `${base}@${id}`);
 
 function saveProfiles() {
@@ -3109,3 +3177,379 @@ $('importButton').addEventListener('click', () => {
   location.reload();
 });
 renderProfiles();
+
+
+// ══ 딴짓 막기: 공부 방식 ══════════════════════════════════════
+// 마이크는 소리만 들을 수 있어서, 이어폰을 끼고 조용히 딴짓하면 알 수 없어요.
+// 그래서 브라우저가 알려 주는 '이 화면을 보고 있는지'만 써요. 어떤 사이트에 갔는지는 알 수 없고, 알려고 하지도 않아요.
+// · 종이 공부: 다른 탭이나 앱으로 10초 넘게 가 있으면 딴짓 괴물이 와요.
+// · 노트북 공부: 인강을 보러 다른 창에 가도 괜찮아요. 대신 15~30분마다 '아직 공부 중이에요?'가 떠서 1분 안에 눌러야 해요.
+const isAway = () => document.hidden || !document.hasFocus();
+const randomCheckGap = () => CHECK_MIN + Math.random() * (CHECK_MAX - CHECK_MIN);
+const missedCheck = () => checkShownAt !== null && elapsed - checkShownAt >= CHECK_WAIT;
+// 딴짓 10초가 넘었거나 출석 체크를 놓쳤으면, 소리가 조용해도 괴물이 돌아가지 않아요.
+const forcedMonster = () => (studyMode === 'paper' && awaySince !== null && (performance.now() - awaySince) / 1000 >= AWAY_GRACE) || missedCheck() || phoneUpTooLong() || guardStray();
+let titleBlink = null;
+const baseTitle = document.title;
+
+function watchFocus(now) {
+  // 노트북 공부: 정해진 때가 되면 출석 체크를 띄우고 남은 시간을 보여 줘요.
+  if (studyMode === 'laptop' && !guardOn() && checkShownAt === null && elapsed >= nextCheck) showCheckIn();
+  if (checkShownAt !== null) {
+    const left = Math.max(0, Math.ceil(CHECK_WAIT - (elapsed - checkShownAt)));
+    if (!$('checkIn').classList.contains('wrong')) $('checkInLeft').textContent = left > 0 ? `${left}초 안에 적어 주세요` : '시간이 지나서 괴물이 왔어요! 적으면 돌아가요';
+    $('checkIn').classList.toggle('late', left === 0);
+  }
+  // 딴짓 10초가 넘었거나 출석 체크를 놓쳤으면 괴물을 불러요. 다시 돌아와 조용하면 평소처럼 돌아가요.
+  if (forcedMonster() && !loud) {
+    loud = true;
+    loudSince = null;
+    quietTime = 0;
+  }
+}
+
+function showCheckIn() {
+  checkShownAt = elapsed;
+  $('checkIn').hidden = false;
+  $('checkInMemo').value = '';
+  $('checkIn').classList.remove('wrong');
+  playSfx('chime');
+  if (!document.hidden) $('checkInMemo').focus();
+  // 다른 창에 있어도 알아챌 수 있게 탭 제목을 깜빡여요.
+  clearInterval(titleBlink);
+  let on = false;
+  titleBlink = setInterval(() => { on = !on; document.title = on ? '⏰ 출석 체크!' : baseTitle; }, 1000);
+}
+function hideCheckIn() {
+  checkShownAt = null;
+  $('checkIn').hidden = true;
+  $('checkIn').classList.remove('late');
+  clearInterval(titleBlink);
+  titleBlink = null;
+  document.title = baseTitle;
+}
+// 버튼만 누르고 다시 딴짓하기 어렵게, 방금 공부한 내용을 한 줄 적어야 출석이 돼요.
+// 적은 내용은 기록에 남아서 나중에 복습 목록처럼 볼 수 있어요.
+function memoProblem(text) {
+  const plain = text.replace(/\s+/g, '');
+  if (plain.length < 4) return '네 글자 이상 적어 주세요.';
+  if (new Set(plain).size < 3) return '같은 글자만 반복하면 안 돼요.';
+  if (sessionMemos.some(m => m.replace(/\s+/g, '') === plain)) return '아까와 다른 내용을 적어 주세요.';
+  return '';
+}
+$('checkInForm').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!running || checkShownAt === null) return;
+  const text = $('checkInMemo').value.trim().slice(0, 60);
+  const problem = memoProblem(text);
+  if (problem) {
+    $('checkIn').classList.add('wrong');
+    $('checkInLeft').textContent = problem;
+    setTimeout(() => $('checkIn').classList.remove('wrong'), 1800);
+    return;
+  }
+  sessionMemos.push(text);
+  const late = missedCheck();
+  hideCheckIn();
+  nextCheck = elapsed + randomCheckGap();
+  saveRecord();
+  showToast(late ? '돌아왔군요! 괴물이 조용해지면 돌아가요' : '출석 완료! 계속 집중해요');
+});
+
+// 화면을 떠나고 돌아오는 순간을 기록해요.
+function leftOrBack() {
+  if (!running || studyMode !== 'paper') return;
+  const now = performance.now();
+  if (isAway()) {
+    if (awaySince === null) awaySince = now;
+  } else if (awaySince !== null) {
+    const away = (now - awaySince) / 1000;
+    awaySince = null;
+    if (away >= AWAY_GRACE) {
+      awayTotal += away;
+      showToast(`다른 창에 ${Math.round(away)}초 있었어요. 딴짓 괴물 등장!`);
+    }
+  }
+}
+document.addEventListener('visibilitychange', leftOrBack);
+window.addEventListener('blur', leftOrBack);
+window.addEventListener('focus', leftOrBack);
+
+function showMode() {
+  document.querySelectorAll('.study-mode button').forEach(b => {
+    b.setAttribute('aria-checked', String(b.dataset.mode === studyMode));
+    b.disabled = running;
+  });
+}
+document.querySelectorAll('.study-mode button').forEach(b => b.addEventListener('click', () => {
+  if (running) return;
+  studyMode = b.dataset.mode;
+  try { localStorage.setItem(modeKey, studyMode); } catch { /* 이번 화면에서만 기억해요. */ }
+  showMode();
+}));
+showMode();
+
+
+// ══ 휴대폰 엎어 두기 ═════════════════════════════════════════
+// 휴대폰에서 '종이 공부'로 집중하면, 휴대폰을 화면이 아래로 가게 엎어 둬야 도시가 자라요.
+// 기울기 센서로 '엎어져 있는지'만 확인해요(위치나 화면 내용은 알 수 없어요). 휴대폰을 10초 넘게 들고 있으면 괴물이 와요.
+// 공부하면서 휴대폰으로 딴짓하는 걸 막으려면, 노트북 대신 휴대폰에서 이 앱을 켜 두면 돼요.
+const phoneLike = matchMedia('(pointer: coarse)').matches && 'DeviceOrientationEvent' in window;
+const PHONE_SETUP = 15;      // 시작 후 휴대폰을 엎을 시간(초)
+let tiltAllowed = true;      // iOS에서 기울기 권한을 거절하면 false
+let tiltSeen = false;        // 센서 값이 실제로 들어오는지
+let faceDownNow = false;
+let phoneUpSince = null;     // 휴대폰을 든 시각(performance.now). 엎어져 있으면 null
+let phoneGuardOn = false;
+let wakeLock = null;
+
+async function askTiltPermission() {
+  if (!phoneLike || studyMode !== 'paper') return;
+  // iOS는 버튼을 누른 순간에 권한을 물어봐야 해요. 다른 기기는 권한이 필요 없어요.
+  if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+    try { tiltAllowed = (await DeviceOrientationEvent.requestPermission()) === 'granted'; } catch { tiltAllowed = false; }
+  }
+}
+function onTilt(event) {
+  if (event.beta == null) return;
+  tiltSeen = true;
+  // 화면이 아래를 보면 앞뒤 기울기(beta)가 ±180도 가까이 돼요.
+  const down = Math.abs(event.beta) > 150;
+  if (down === faceDownNow && (down || phoneUpSince !== null)) return;
+  faceDownNow = down;
+  if (down) phoneUpSince = null;
+  else if (phoneUpSince === null) phoneUpSince = performance.now();
+  showFaceDown();
+}
+function phoneUp() { return phoneGuardOn && tiltSeen && !faceDownNow; }
+function phoneUpTooLong() {
+  if (!phoneUp() || phoneUpSince === null || elapsed < PHONE_SETUP) return false;
+  return (performance.now() - Math.max(phoneUpSince, startedAt + PHONE_SETUP * 1000)) / 1000 >= AWAY_GRACE;
+}
+function showFaceDown() {
+  const box = $('faceDown');
+  box.hidden = !phoneUp();
+  if (box.hidden) return;
+  $('faceDownText').textContent = elapsed < PHONE_SETUP ? '엎어 두면 도시가 자라요' :
+    phoneUpTooLong() ? '휴대폰을 들어서 괴물이 왔어요! 다시 엎어 두세요' : '10초 안에 다시 엎어 두세요';
+}
+async function keepScreenOn() {
+  // 화면이 꺼지면 집중 화면을 떠난 것으로 보이니, 집중하는 동안 화면을 켜 둬요.
+  if (!running || !phoneLike || !('wakeLock' in navigator) || document.hidden) return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch { wakeLock = null; }
+}
+function startPhoneGuard() {
+  phoneGuardOn = phoneLike && studyMode === 'paper' && tiltAllowed;
+  tiltSeen = false; faceDownNow = false; phoneUpSince = performance.now();
+  keepScreenOn();
+  if (!phoneGuardOn) {
+    if (phoneLike && studyMode === 'paper') setTimeout(() => showToast('기울기 센서를 못 써서 엎어 두기 확인은 꺼져요'), 1500);
+    return;
+  }
+  window.addEventListener('deviceorientation', onTilt);
+  setTimeout(() => {
+    if (running && phoneGuardOn && !tiltSeen) { phoneGuardOn = false; showToast('이 기기는 기울기 센서가 없어서 엎어 두기 확인은 꺼져요'); }
+    else showFaceDown();
+  }, 3000);
+}
+function stopPhoneGuard() {
+  window.removeEventListener('deviceorientation', onTilt);
+  phoneGuardOn = false;
+  phoneUpSince = null;
+  $('faceDown').hidden = true;
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) keepScreenOn(); });
+if (phoneLike) $('paperHint').textContent = '휴대폰을 엎어 두기 · 들면 괴물';
+
+
+// ══ 마이크 고르기 ═════════════════════════════════════════════
+// 블루투스 이어폰(에어팟 등)을 연결하면 브라우저가 이어폰 마이크를 고를 때가 많아요.
+// 그러면 ① 입 가까이에서 재서 기준이 달라지고 ② 이어폰이 '통화 모드'가 되어 인강·음악 소리가 뭉개져요.
+// 그래서 따로 고르지 않았다면 내장 마이크를 먼저 써요. 고른 마이크는 이 기기에서 기억해요(마이크 이름만 저장, 소리는 저장 안 해요).
+const micKey = 'quiet-city-mic';
+let micChoice = '';
+try { micChoice = localStorage.getItem(micKey) || ''; } catch { /* 자동으로 골라요. */ }
+const BLUETOOTH = /airpods|bluetooth|hands-?free|headset|buds|beats|블루투스|wh-|wf-|qcy|galaxy buds/i;
+const BUILT_IN = /built-?in|내장|internal|macbook|iphone|ipad|기본 마이크|microphone array|마이크 배열|realtek/i;
+const MIC_OPTIONS = { echoCancellation: true, noiseSuppression: false, autoGainControl: false };
+
+async function micList() {
+  try { return (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications'); }
+  catch { return []; }
+}
+async function openMic() {
+  const ask = id => navigator.mediaDevices.getUserMedia({ audio: id ? { ...MIC_OPTIONS, deviceId: { exact: id } } : MIC_OPTIONS });
+  let micStream;
+  if (micChoice) {
+    try { micStream = await ask(micChoice); }
+    catch (error) {
+      if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') throw error;
+      // 고른 마이크가 빠져 있으면 자동으로 돌아가요.
+      micChoice = '';
+      try { localStorage.removeItem(micKey); } catch { /* 그대로 둬요. */ }
+      setTimeout(() => showToast('고른 마이크가 없어서 자동으로 골랐어요'), 800);
+    }
+  }
+  if (!micStream) micStream = await ask('');
+  let label = micStream.getAudioTracks()[0]?.label || '';
+  // 자동일 때 블루투스 마이크가 잡혔으면 내장 마이크로 바꿔요(권한을 받은 뒤라 이름을 알 수 있어요).
+  if (!micChoice && BLUETOOTH.test(label)) {
+    const builtIn = (await micList()).find(d => BUILT_IN.test(d.label) && !BLUETOOTH.test(d.label));
+    if (builtIn) {
+      try {
+        const better = await ask(builtIn.deviceId);
+        micStream.getTracks().forEach(t => t.stop());
+        micStream = better;
+        label = builtIn.label;
+        setTimeout(() => showToast('이어폰 마이크 대신 내장 마이크를 쓸게요'), 800);
+      } catch { /* 이어폰 마이크로 계속해요. */ }
+    }
+  }
+  showMicHint(label);
+  fillMicList();
+  return micStream;
+}
+function showMicHint(label) {
+  if (!label) return;
+  $('micHint').textContent = BLUETOOTH.test(label)
+    ? `지금 이어폰 마이크(${label})를 쓰고 있어요. 소리가 뭉개지거나 괴물이 이상하게 오면 내장 마이크로 바꿔 보세요.`
+    : `지금 쓰는 마이크: ${label}`;
+  $('micHint').classList.toggle('warn', BLUETOOTH.test(label));
+}
+async function fillMicList() {
+  const list = await micList();
+  const select = $('micSelect');
+  select.replaceChildren(new Option('자동 (내장 마이크 우선)', ''));
+  list.forEach((d, i) => {
+    if (!d.label) return;   // 권한을 받기 전에는 이름이 비어 있어요.
+    select.append(new Option(d.label + (BLUETOOTH.test(d.label) ? ' (이어폰)' : ''), d.deviceId));
+  });
+  select.value = list.some(d => d.deviceId === micChoice) ? micChoice : '';
+}
+$('micSelect').addEventListener('change', () => {
+  if (running) return void fillMicList();
+  micChoice = $('micSelect').value;
+  try { if (micChoice) localStorage.setItem(micKey, micChoice); else localStorage.removeItem(micKey); } catch { /* 이번 화면에서만 기억해요. */ }
+  const picked = $('micSelect').selectedOptions[0];
+  $('micHint').textContent = micChoice ? `다음 집중부터 '${picked.textContent}'를 써요. 바꾼 뒤엔 '주변 소음 맞추기'를 다시 해 주세요.` : '자동으로 골라요. 이어폰 마이크보다 내장 마이크를 먼저 써요.';
+  $('micHint').classList.remove('warn');
+});
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', fillMicList);
+fillMicList();
+
+
+// ══ 집중 지킴이(크롬 확장 프로그램)와 공부 사이트 ═════════════════
+// 웹페이지는 다른 탭의 주소를 볼 수도, 사람을 원래 창으로 데려올 수도 없어요.
+// 그래서 따로 설치하는 '집중 지킴이'(extension 폴더)가 그 일을 맡고, 앱은 공부 사이트 목록만 건네요.
+// 노트북 공부 + 지킴이: 등록한 공부 사이트와 이 앱 말고 다른 곳에 10초 넘게 있으면 지킴이가 원래 탭으로 돌려놓고 괴물이 와요.
+const sitesKey = pkey('quiet-city-sites');   // 프로필마다 따로
+const MAX_SITES = 5;         // 공부 사이트는 5곳까지 등록해요.
+let studySites = [];
+try { const saved = JSON.parse(localStorage.getItem(sitesKey)); if (Array.isArray(saved)) studySites = saved.filter(x => typeof x === 'string').slice(0, MAX_SITES); } catch { /* 빈 목록으로 시작해요. */ }
+let guardVersion = null;     // 지킴이가 설치돼 있으면 버전 글자
+let guardActive = false;     // 이번 집중을 지킴이가 지키는 중인지
+let guardPunishUntil = 0;    // 지킴이가 돌려놓은 뒤 괴물이 머무는 시각(performance.now)
+const GUARD_PUNISH = 5;      // 돌려놓은 뒤 괴물이 머무는 시간(초)
+const guardOn = () => guardActive;
+function guardStray() { return guardActive && performance.now() < guardPunishUntil; }
+
+function cleanSite(text) {
+  return String(text || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/?#:\s]/)[0];
+}
+function saveSites() {
+  try { localStorage.setItem(sitesKey, JSON.stringify(studySites)); } catch { /* 이번 화면에서만 기억해요. */ }
+}
+function renderSites() {
+  const list = $('siteList');
+  list.replaceChildren();
+  studySites.forEach(site => {
+    const li = document.createElement('li');
+    li.textContent = cleanSite(site);   // 목록에는 사이트 이름만, 저장은 입력한 주소 그대로
+    li.title = site;
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.textContent = '✕';
+    remove.setAttribute('aria-label', site + ' 지우기');
+    remove.disabled = running;
+    remove.addEventListener('click', () => { studySites = studySites.filter(x => x !== site); saveSites(); renderSites(); });
+    li.append(remove);
+    list.append(li);
+  });
+  const full = studySites.length >= MAX_SITES;
+  $('siteInput').disabled = running || full;
+  $('siteForm').querySelector('button').disabled = running || full;
+  $('siteInput').placeholder = full ? `공부 사이트는 ${MAX_SITES}곳까지예요` : `공부할 주소 붙여 넣기 (${studySites.length}/${MAX_SITES})`;
+  showGuardHint();
+}
+function showGuardHint() {
+  const hint = $('guardHint');
+  hint.classList.remove('ok', 'warn');
+  if (!guardVersion) {
+    hint.textContent = '집중 지킴이(사파리·크롬 확장 프로그램)를 켜면, 노트북 공부 때 이 사이트들 말고 다른 주소에 10초 넘게 있으면 괴물이 나타나 원래 화면으로 돌려놓아요. 설치 방법은 README에 있어요.';
+    return;
+  }
+  if (!studySites.length) {
+    hint.textContent = '집중 지킴이가 연결됐어요! 인강·공부 사이트 주소를 추가해 주세요.';
+    hint.classList.add('warn');
+    return;
+  }
+  hint.textContent = `집중 지킴이 연결됨 ✓ 노트북 공부로 시작하면 위 사이트 ${studySites.length}곳과 이 앱만 볼 수 있어요. (출석 체크 대신 지킴이가 지켜요)`;
+  hint.classList.add('ok');
+}
+$('siteForm').addEventListener('submit', event => {
+  event.preventDefault();
+  if (running) return;
+  // 딴 곳에 가면 지킴이가 이 주소로 돌려보내요. 그래서 입력한 주소(예: 강의 페이지)를 그대로 저장해요.
+  const raw = $('siteInput').value.trim();
+  const site = cleanSite(raw);
+  if (!site || !site.includes('.')) { $('guardHint').textContent = '주소를 확인해 주세요. 예: ebsi.co.kr'; $('guardHint').classList.add('warn'); return; }
+  const url = /^https?:\/\//i.test(raw) ? raw : 'https://' + raw;
+  if (!studySites.some(x => cleanSite(x) === site)) {
+    if (studySites.length >= MAX_SITES) return renderSites();
+    studySites.push(url);
+  }
+  saveSites();
+  $('siteInput').value = '';
+  renderSites();
+});
+
+function startGuard() {
+  guardPunishUntil = 0;
+  guardActive = !!guardVersion && studyMode === 'laptop' && studySites.length > 0;
+  if (guardActive) {
+    // 딴 곳에 가면 지킴이가 이 괴물을 전체 화면으로 띄워요(지금 내 얼굴 괴물).
+    window.postMessage({ source: 'silent-city', type: 'session-start', allow: studySites, monster: svg(48, 44, monsterParts(monsterKind)) }, location.origin);
+    setTimeout(() => showToast(`집중 지킴이 켜짐 · 공부 사이트 ${studySites.length}곳만 볼 수 있어요`), 1200);
+  }
+  renderSites();
+}
+function stopGuard() {
+  if (guardActive) window.postMessage({ source: 'silent-city', type: 'session-end' }, location.origin);
+  guardActive = false;
+  guardPunishUntil = 0;
+  renderSites();
+}
+window.addEventListener('message', event => {
+  if (event.source !== window || !event.data || event.data.source !== 'silent-city-guard') return;
+  const { type, version, host } = event.data;
+  if (type === 'hello') {
+    const first = !guardVersion;
+    guardVersion = String(version || '1');
+    if (first) renderSites();
+    return;
+  }
+  if (!running || !guardActive) return;
+  if (type === 'stray') {
+    // 돌려놓자마자 괴물이 건물 1채를 부수고, 5초 동안 머물러요(그동안 건물도 안 자라요).
+    guardPunishUntil = performance.now() + GUARD_PUNISH * 1000;
+    awayTotal += AWAY_GRACE;
+    loud = true; loudSince = null; quietTime = 0;
+    damage(level.hit);
+    const why = `${host ? host + '에 ' : '딴 곳에 '}10초 넘게 있어서 공부 탭으로 돌려놓았어요.`;
+    setNotice(why + ' 괴물이 건물을 부쉈어요!', true);
+    setTimeout(() => showToast('딴 곳에 가서 괴물 등장!'), 1800);   // '도감에 등록' 알림 뒤에 보여요.
+    playSfx('thud');
+  }
+});
+window.postMessage({ source: 'silent-city', type: 'ping' }, location.origin);
+renderSites();

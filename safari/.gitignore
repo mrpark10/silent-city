@@ -1,0 +1,4 @@
+# Xcode가 내 컴퓨터에만 쓰는 설정(사람마다 달라서 올리지 않아요)
+xcuserdata/
+*.xcuserstate
+build/
