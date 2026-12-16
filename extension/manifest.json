@@ -3,10 +3,20 @@
   "name": "Silent City 집중 지킴이",
   "version": "1.0.0",
   "description": "Silent City로 집중하는 동안, 등록한 공부 사이트가 아닌 곳에 10초 넘게 있으면 괴물이 나타나 공부하던 탭으로 돌려놓아요.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "homepage_url": "https://mrpark10.github.io/silent-city/",
   "permissions": [
     "tabs",
     "storage",
     "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
   ],
   "background": {
     "service_worker": "background.js"
@@ -23,8 +33,5 @@
       ],
       "run_at": "document_start"
     }
-  ],
-  "host_permissions": [
-    "<all_urls>"
   ]
 }
