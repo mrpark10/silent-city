@@ -1,6 +1,6 @@
 # 개발 환경 점검표
 
-- [*] VS Code에서 작업 폴더(macOS `~/Desktop/MyProj`)를 열었다. **확인 방법** — VS Code 탐색기에서 맨 위 폴더가 `MyProj`인지 확인한다.
+- [*] VS Code에서 작업 폴더(macOS `~/Desktop/silent-city`)를 열었다. **확인 방법** — VS Code 탐색기에서 맨 위 폴더가 `silent-city`인지 확인한다.
 - [*] Codex 확장에 Day 0에서 로그인한 계정으로 로그인했다. **확인 방법** — Codex 계정 메뉴에서 현재 로그인한 계정이 Day 0에 쓴 계정과 같은지 확인한다.
 - [*] 작업 폴더 맨 위에 `AGENTS.md`가 있다. **확인 방법** — VS Code 탐색기에서 작업 폴더 바로 아래에 파일이 보이는지 확인한다.
 - [*] 새 대화에서 Codex가 `AGENTS.md` 규칙을 요약했다. **확인 방법** — 새 대화에서 프로젝트 규칙을 요약해 달라고 하고 답변을 `AGENTS.md`와 비교한다.

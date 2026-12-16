@@ -18,7 +18,8 @@
         <a href="#city" aria-current="page">도시</a><a href="#study">공부</a><a href="#report">리포트</a><a href="#dex">도감</a><a href="#records">기록</a>
       </nav>
       <div class="header-tools"><a id="miniClock" href="#study" hidden><span class="sr">공부 시계 </span><span id="miniTime"></span></a><button id="helpButton" type="button" class="help-button">도움말</button>
-        <span id="avatarSmall" class="avatar small" aria-hidden="true"></span></div>
+        <!-- 프로필 버튼: 누르면 프로필을 고르거나 저장 코드로 기록을 옮길 수 있어요. -->
+        <button id="profileButton" type="button" class="profile-chip" aria-haspopup="dialog"><span id="avatarSmall" class="avatar small" aria-hidden="true"></span><span id="profileName">나</span></button></div>
     </div>
   </header>
 
@@ -65,11 +66,20 @@
         <p class="notice" id="notice" role="status">마이크는 소리의 크기만 확인해요. 소리는 녹음하거나 저장하지 않아요.</p>
         <!-- 자주 바꾸지 않는 설정은 필요할 때 펼칩니다. -->
         <details id="citySettings" class="city-settings">
-          <summary>집중 설정 <small>할 일 · 난이도 · 민감도 · 소음 · 효과음 · 새 도시 · 출현표</small></summary>
+          <summary>집중 설정 <small>할 일 · 목표 · 난이도 · 민감도 · 소음 · 효과음 · 새 도시 · 출현표</small></summary>
         <!-- 지금 하는 일: 고르면 그 할 일에 집중 시간이 쌓입니다. -->
         <label class="task-row"><span class="level-label">지금 하는 일</span>
           <select id="taskSelect"><option value="">고르지 않음</option></select>
         </label>
+
+        <!-- 집중 목표: 이 시간 전에 끝내면 포기 벌칙으로 건물 1채가 무너져요. 집중 중에는 바꿀 수 없어요. -->
+        <div class="noise-row">
+          <label class="level-label" for="goalSelect">집중 목표</label>
+          <div class="noise-actions"><select id="goalSelect" class="goal-select">
+            <option value="0">목표 없음</option><option value="10">10분</option><option value="25">25분</option><option value="50">50분</option><option value="90">90분</option>
+          </select></div>
+          <p id="goalHint" class="level-hint"></p>
+        </div>
 
         <!-- 난이도: '보통'이 기획서 규칙입니다. 집중하는 동안에는 바꿀 수 없어요. -->
         <div class="level-row">
@@ -197,6 +207,27 @@
       </section>
   </main>
   <!-- 처음 온 사람에게 보여 주는 안내(튜토리얼). 도움말 버튼으로 다시 볼 수 있어요. -->
+  <!-- 프로필 창: 사람마다 도감·도시·기록을 따로 쓰고, 저장 코드로 다른 기기에 옮겨요. -->
+  <dialog id="profileDialog" class="profile-dialog" aria-labelledby="profileTitle">
+    <div class="card-head"><h2 id="profileTitle">누가 공부하나요?</h2><button id="profileClose" type="button" class="text-button">닫기</button></div>
+    <p class="card-sub">프로필마다 도감·도시·기록·공부 계획이 따로 저장돼요. (소음 맞추기·민감도·효과음은 이 기기에서 같이 써요)</p>
+    <ul id="profileList" class="profile-list"></ul>
+    <form id="profileForm" class="profile-form">
+      <label for="profileNameInput" class="sr">새 프로필 이름</label>
+      <input id="profileNameInput" maxlength="12" placeholder="새 프로필 이름 (예: 별명)" required>
+      <button class="secondary">추가</button>
+    </form>
+    <p id="profileStatus" class="card-sub" role="status"></p>
+    <h3 class="dex-title">다른 기기로 옮기기</h3>
+    <p class="card-sub">내보내기를 누르면 저장 코드가 나와요. 다른 기기에서 불러오기 칸에 붙여 넣으면 지금 프로필로 옮겨져요.</p>
+    <div class="transfer-actions"><button id="exportButton" type="button" class="secondary">내 기록 내보내기</button><button id="copyCode" type="button" class="secondary" hidden>코드 복사</button></div>
+    <label for="exportCode" class="sr">저장 코드</label>
+    <textarea id="exportCode" class="code-box" readonly hidden></textarea>
+    <label for="importCode" class="sr">불러올 저장 코드</label>
+    <textarea id="importCode" class="code-box" placeholder="여기에 저장 코드를 붙여 넣으세요"></textarea>
+    <button id="importButton" type="button" class="secondary">불러오기</button>
+  </dialog>
+
   <div id="tour" class="tour" hidden>
     <div class="tour-spot" aria-hidden="true"></div>
     <div class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tourTitle">

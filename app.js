@@ -1,6 +1,26 @@
 // 소리 데이터는 크기만 계산하고, 기록에는 시간과 건물 수만 저장합니다.
 const $ = (id) => document.getElementById(id);
-const storageKey = 'quiet-city-history';
+// ── 프로필 ──
+// 한 컴퓨터를 여러 사람이 쓸 때 사람마다 도감·도시·기록을 따로 저장해요.
+// 첫 프로필('me', 이름 '나')은 예전 저장 이름을 그대로 써서 원래 기록이 그대로 이어지고,
+// 다른 프로필은 저장 이름 뒤에 '@프로필번호'를 붙여 따로 보관해요.
+const profilesKey = 'quiet-city-profiles';      // 프로필 목록(모두 같이 써요)
+const activeProfileKey = 'quiet-city-profile';  // 지금 고른 프로필
+function readProfiles() {
+  try {
+    const list = JSON.parse(localStorage.getItem(profilesKey));
+    if (Array.isArray(list)) {
+      const ok = list.filter(p => p && typeof p.id === 'string' && typeof p.name === 'string' && p.name.trim()).slice(0, 6);
+      if (ok.some(p => p.id === 'me')) return ok;
+    }
+  } catch { /* 처음 쓰는 기기예요. */ }
+  return [{ id: 'me', name: '나' }];
+}
+let profiles = readProfiles();
+let profileId = 'me';
+try { const saved = localStorage.getItem(activeProfileKey); if (profiles.some(p => p.id === saved)) profileId = saved; } catch { /* '나'로 시작해요. */ }
+const pkey = base => (profileId === 'me' ? base : `${base}@${profileId}`);
+const storageKey = pkey('quiet-city-history');
 // 소리 크기(RMS) 기본 기준입니다. 낮추면 작은 소리에도 괴물이 깨어납니다.
 // (0.04는 노트북 마이크에서 평소 목소리가 잘 안 넘어서 0.02로 낮췄어요.)
 const LOUD_THRESHOLD = 0.02;
@@ -14,18 +34,25 @@ const LEVELS = {
   hard:   { name: '어려움', grow: 15, hit: 2, ear: 0.6,  confirm: 0.3 },
   hell:   { name: '지옥',   grow: 20, hit: 1, ear: 0.35, confirm: 0.2 }
 };
-const levelKey = 'quiet-city-level';
+const levelKey = pkey('quiet-city-level');   // 프로필마다 따로
 let levelKind = 'normal';
 try { if (LEVELS[localStorage.getItem(levelKey)]) levelKind = localStorage.getItem(levelKey); } catch { /* 보통으로 시작합니다. */ }
 let level = LEVELS[levelKind];
 // 지금 난이도에서 '시끄럽다'고 보는 소리 크기입니다.
 // 주변 소음 보정값: '3초 측정하기'로 잰 우리 방의 평소 소리 크기(RMS)입니다. 0이면 보정하지 않아요.
 // 효과음 켜기/끄기: localStorage에 기억합니다. 처음엔 켜져 있어요.
+// 집중 목표(분): 이 시간 전에 집중을 끝내면 '포기 벌칙'으로 건물 1채가 무너져요. 0이면 목표 없음.
+const goalKey = pkey('quiet-city-goal');   // 프로필마다 따로
+const GOALS = [0, 10, 25, 50, 90];
+let goalMinutes = 25;
+try { const g = Number(localStorage.getItem(goalKey)); if (localStorage.getItem(goalKey) !== null && GOALS.includes(g)) goalMinutes = g; } catch { /* 25분으로 시작해요. */ }
+let goalCheered = false;    // 이번 집중에서 '목표 달성' 알림을 이미 띄웠는지
+let penaltyNow = false;     // 벌칙으로 무너지는 중인지(괴물 없이 건물이 무너지는 연출)
 const sfxKey = 'quiet-city-sfx';
 let sfxOn = true;
 try { sfxOn = localStorage.getItem(sfxKey) !== 'off'; } catch { /* 기본값(켜짐)으로 시작해요. */ }
 const ambientKey = 'quiet-city-ambient';
-const AMBIENT_MAX = 0.1;   // 측정 중 큰 소리가 섞여도 괴물이 영영 안 오지 않게 막는 상한
+const AMBIENT_MAX = 0.04;  // 측정 중 큰 소리가 섞여도 괴물이 영영 안 오지 않게 막는 상한(기본 기준 0.02의 두 배까지만)
 let ambient = 0;
 try {
   const saved = Number(localStorage.getItem(ambientKey));
@@ -47,7 +74,8 @@ try {
   if (localStorage.getItem(sensitivityKey) !== null && Number.isInteger(saved) && saved >= 0 && saved < SENSITIVITY.length) sensitivity = saved;
 } catch { /* 보통으로 시작해요. */ }
 // '시끄럽다' 기준 = 우리 방 평소 소리 + 기본 기준 × 난이도 배율 × 민감도 배율
-const threshold = () => ambient + LOUD_THRESHOLD * level.ear * SENSITIVITY[sensitivity].mul;
+// (0.006 아래로는 내려가지 않아요. 그보다 작으면 마이크 자체 잡음만으로도 괴물이 계속 와요.)
+const threshold = () => Math.max(0.006, ambient + LOUD_THRESHOLD * level.ear * SENSITIVITY[sensitivity].mul);
 const HISTORY_LIMIT = 200; // 리포트 계산용으로 넉넉히 보관하고, 목록은 페이지로 나누어 보여 줍니다.
 let interval, track, sessionDate, startedAt, lastSave, average, loud, loudSince;
 // 같은 세션과 자리 번호로 항상 같은 건물 모양을 고릅니다.
@@ -65,7 +93,7 @@ let running = false, starting = false, buildings = 0, elapsed = 0, quietTime = 0
 // ── 도시 이어짓기 ──
 // 지금 키우는 도시의 건물 수와 모양 시드(citySeed)를 저장해 두고, 다시 열면 그 도시를 그대로 보여 줍니다.
 // (기록·리포트는 따로 저장되므로 이 값과 상관없이 그대로 남아요.)
-const cityKey = 'quiet-city-current';
+const cityKey = pkey('quiet-city-current');   // 프로필마다 따로
 function readCity() {
   try {
     const saved = JSON.parse(localStorage.getItem(cityKey));
@@ -472,7 +500,7 @@ function chanceOf(list, item) {
 }
 
 // 시끄러울 때마다 확률로 괴물을 뽑습니다. 마지막으로 나타난 괴물은 프로필 얼굴로 기억해요.
-const monsterKey = 'quiet-city-monster';
+const monsterKey = pkey('quiet-city-monster');   // 프로필마다 따로
 const monsterList = Object.entries(monsters).map(([kind, m]) => ({ kind, ...m }));
 let monsterKind = 'dino';
 try { if (monsters[localStorage.getItem(monsterKey)]) monsterKind = localStorage.getItem(monsterKey); } catch { /* 기본 얼굴을 씁니다. */ }
@@ -529,7 +557,7 @@ function drawPicker() {
 
 // ── 도감에 쓰는 저장 칸 ─────────────────────────────────────
 // 도착한 시대, 만난 괴물, 받은 배지를 '처음 얻은 날짜'와 함께 기억합니다.
-const dexKey = 'quiet-city-dex';
+const dexKey = pkey('quiet-city-dex');   // 프로필마다 따로
 let landmarkArt = {};      // 시대 건축물 그림(도감 썸네일에도 씁니다)
 let currentTask = null;    // 이번 집중에서 고른 할 일 id
 let sessionVisits = 0;     // 이번 집중에서 괴물이 찾아온 횟수
@@ -1426,7 +1454,7 @@ function renderBuildings() {
       drawn.delete(id);
       oldCore[id] = d.core;
       const realChange = !item || coreOf(item) !== d.core;
-      if (attacked && realChange && !struck.length) struck.push(d.node);
+      if ((attacked || penaltyNow) && realChange && !struck.length) struck.push(d.node);
       else d.node.remove();
     }
     // 2) 새로 생기거나 단계가 바뀐 것 그리기. 시대만 바뀐 건물(restyled)은 반짝이며 새 모습으로 바뀌어요.
@@ -1447,7 +1475,13 @@ function renderBuildings() {
     if (struck.length) {
       // 무너진 뒤에 낮은 단계 건물이 다시 솟습니다.
       fresh.forEach(([node]) => node.classList.add('pending'));
-      strike(struck[0], () => fresh.forEach(([node]) => { node.classList.remove('pending'); if (!reducedMotion.matches) node.classList.add('rising'); }));
+      const reveal = () => fresh.forEach(([node]) => { node.classList.remove('pending'); if (!reducedMotion.matches) node.classList.add('rising'); });
+      if (penaltyNow) {
+        // 벌칙: 괴물 없이 그 자리에서 바로 무너져요.
+        collapse(struck[0]);
+        playSfx('thud');
+        setTimeout(reveal, reducedMotion.matches ? 0 : 750);
+      } else strike(struck[0], reveal);
     } else if (growing && !reducedMotion.matches) {
       // 한꺼번에 여러 채가 생기면(오랜만에 열었을 때 등) 마지막 것만 크게 보여 줍니다.
       fresh.forEach(([node, item], i) => announceBuild(node, item, i < fresh.length - 1));
@@ -1643,6 +1677,11 @@ function draw() {
 function tick() {
   if (!running) return;
   checkTimeEgg();   // 자정·3시 33분 이스터에그
+  if (goalMinutes > 0 && !goalCheered && elapsed >= goalMinutes * 60) {
+    goalCheered = true;
+    showToast(`목표 ${goalMinutes}분 달성! 이제 끝내도 벌칙이 없어요`);
+    playSfx('fanfare');
+  }
   if (track.readyState === 'ended') return disconnected();
   const now = performance.now();
   advance(now);
@@ -1700,6 +1739,8 @@ $('startButton').addEventListener('click', async () => {
     $('cityToast').textContent = '';
     running = true;
     lockLevels(true);
+    goalCheered = false;
+    if (goalMinutes > 0) setTimeout(() => showToast(`목표 ${goalMinutes}분! 그 전에 끝내면 건물 1채가 무너져요`), 600);
     $('endButton').disabled = false;
     setNotice('마이크는 소리의 크기만 확인해요. 소리는 녹음하거나 저장하지 않아요.');
     startedAt = performance.now();
@@ -1736,8 +1777,22 @@ function finishSession(lostMic = false) {
   lockLevels(false);
   if (lostMic) elapsed = (performance.now() - startedAt) / 1000;
   else advance(performance.now());
+  // 허점 막기: 괴물이 와 있는데 끝내면(도망) 1채, 목표 시간 전에 끝내면(포기) 1채가 무너져요.
+  // 괴물 앞에서 마이크를 빼는 것도 도망으로 쳐요. 평소에 마이크가 끊긴 건 내 잘못이 아니니 포기 벌칙은 없어요.
+  const fled = loud || $('scene').classList.contains('noisy');
+  // 시작 후 10초 안에 끝내면 실수로 누른 것으로 보고 포기 벌칙은 없어요(그 사이엔 건물도 안 자라요).
+  const quitEarly = !lostMic && goalMinutes > 0 && elapsed >= 10 && elapsed < goalMinutes * 60;
+  const penalty = Math.min(buildings, (fled ? 1 : 0) + (quitEarly ? 1 : 0));
   stopAudio();
   window.removeEventListener('beforeunload', warnBeforeLeaving);
+  if (penalty) {
+    loud = false;
+    $('scene').classList.remove('noisy');
+    buildings -= penalty;
+    penaltyNow = true;
+    renderBuildings();
+    penaltyNow = false;
+  }
   saveCity();   // 집중을 끝낼 때도 지금 도시를 저장합니다.
   const saved = saveRecord();
   renderHistory();
@@ -1755,7 +1810,11 @@ function finishSession(lostMic = false) {
   $('progressBar').style.width = '0%';
   $('progressText').textContent = '수고했어요! 다시 시작하면 새로운 도시가 생겨요';
   if (lostMic) {
-    setNotice('마이크 연결이 끊겼어요. 다시 시작해 주세요.' + (saved ? '' : ' 기록을 저장하지 못했어요.'), true);
+    setNotice('마이크 연결이 끊겼어요. 다시 시작해 주세요.' + (penalty ? ' 괴물 앞이라 건물 1채가 무너졌어요.' : '') + (saved ? '' : ' 기록을 저장하지 못했어요.'), true);
+  } else if (penalty) {
+    const why = [fled && '괴물 앞에서 도망쳐서', quitEarly && `목표 ${goalMinutes}분 전에 그만둬서`].filter(Boolean).join(', ');
+    setNotice(`${why} 건물 ${penalty}채가 무너졌어요. 다음엔 끝까지 버텨 봐요!`, true);
+    showToast(`벌칙! 건물 ${penalty}채가 무너졌어요`);
   } else if (saved) {
     setNotice(elapsed < 10 ? '10초 이상 집중하면 기록이 남아요.' : '오늘의 도시를 기록했어요. 수고했어요!');
   }
@@ -1764,7 +1823,17 @@ function finishSession(lostMic = false) {
 
 $('olderBack').addEventListener('click', () => { recordPage--; renderHistory(); });
 $('olderNext').addEventListener('click', () => { recordPage++; renderHistory(); });
-$('endButton').addEventListener('click', () => finishSession());
+$('endButton').addEventListener('click', () => {
+  if (!running) return;
+  const now = (performance.now() - startedAt) / 1000;
+  if (goalMinutes > 0 && now >= 10 && now < goalMinutes * 60) {
+    const left = Math.ceil((goalMinutes * 60 - now) / 60);
+    const monsterHere = loud || $('scene').classList.contains('noisy');
+    const lose = 1 + (monsterHere ? 1 : 0);
+    if (!window.confirm(`아직 목표 ${goalMinutes}분까지 ${left}분 남았어요.\n지금 끝내면 포기 벌칙으로 건물 ${lose}채가 무너져요.${monsterHere ? '\n(괴물 앞에서 도망치는 벌칙 포함)' : ''}\n그래도 끝낼까요?`)) return;
+  }
+  finishSession();
+});
 window.addEventListener('pagehide', () => finishSession());
 $('clearHistory').addEventListener('click', () => {
   if (!window.confirm('쌓인 집중 기록을 모두 지울까요?')) return;
@@ -1805,6 +1874,7 @@ function drawLevels() {
 function lockLevels(locked) {
   $('levelPicker').querySelectorAll('button').forEach(b => { b.disabled = locked; });
   $('newCityButton').disabled = locked;   // 집중하는 동안에는 도시를 지울 수 없어요.
+  $('goalSelect').disabled = locked;       // 목표를 낮춰서 빠져나가지 못하게 잠가요.
   lockCalibration();
 }
 
@@ -1928,7 +1998,7 @@ reducedMotion.addEventListener('change', () => {
 });
 
 // 공부 계획과 시계는 마이크 집중 기록과 다른 칸에 저장합니다.
-const studyKey = 'quiet-city-study-v1';
+const studyKey = pkey('quiet-city-study-v1');   // 프로필마다 따로
 function freshClock(mode = 'timer', minutes = 25) {
   return { mode, minutes, spent: 0, since: null, plan: null, finished: false };
 }
@@ -2902,3 +2972,140 @@ $('sensitivity').addEventListener('input', () => {
   if (!calibrating) showCalibration();   // 주변 소음 안내의 기준값도 같이 바뀌어요.
 });
 showSensitivity();
+
+
+// ══ 집중 목표 ═════════════════════════════════════════════════
+function showGoal() {
+  $('goalSelect').value = String(goalMinutes);
+  $('goalHint').textContent = goalMinutes
+    ? `${goalMinutes}분 전에 끝내면 건물 1채가 무너져요. 괴물 앞에서 끝내면 1채 더! (집중 중에는 바꿀 수 없어요)`
+    : '목표 없이 집중해요. 대신 괴물 앞에서 끝내면 건물 1채가 무너져요.';
+}
+$('goalSelect').addEventListener('change', () => {
+  if (running) return showGoal();
+  goalMinutes = Number($('goalSelect').value);
+  try { localStorage.setItem(goalKey, String(goalMinutes)); } catch { /* 이번 화면에서만 기억해요. */ }
+  showGoal();
+});
+showGoal();
+
+// ══ 프로필 창 ══════════════════════════════════════════════════
+// 프로필을 바꾸면 저장 이름이 통째로 바뀌므로, 고른 뒤 페이지를 새로고침해서 그 사람의 기록으로 다시 그려요.
+const PROFILE_BASES = ['quiet-city-history', 'quiet-city-level', 'quiet-city-goal', 'quiet-city-current', 'quiet-city-monster', 'quiet-city-dex', 'quiet-city-study-v1'];
+const keyFor = (base, id) => (id === 'me' ? base : `${base}@${id}`);
+
+function saveProfiles() {
+  try { localStorage.setItem(profilesKey, JSON.stringify(profiles)); return true; }
+  catch { $('profileStatus').textContent = '프로필을 저장하지 못했어요. 브라우저 저장 공간을 확인해 주세요.'; return false; }
+}
+function switchProfile(id) {
+  if (running) return void ($('profileStatus').textContent = '집중하는 동안에는 프로필을 바꿀 수 없어요.');
+  try { localStorage.setItem(activeProfileKey, id); } catch { /* 이번엔 그대로 두어요. */ }
+  location.reload();
+}
+
+function renderProfiles() {
+  const me = profiles.find(p => p.id === profileId);
+  $('profileName').textContent = me ? me.name : '나';
+  const list = $('profileList');
+  list.replaceChildren();
+  for (const p of profiles) {
+    const row = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = p.name;
+    row.append(name);
+    if (p.id === profileId) {
+      const now = document.createElement('span');
+      now.className = 'pick-now';
+      now.textContent = '사용 중';
+      row.append(now);
+    } else {
+      const pick = document.createElement('button');
+      pick.type = 'button'; pick.className = 'secondary'; pick.textContent = '이 프로필로';
+      pick.setAttribute('aria-label', p.name + ' 프로필로 바꾸기');
+      pick.disabled = running;
+      pick.addEventListener('click', () => switchProfile(p.id));
+      row.append(pick);
+      if (p.id !== 'me') {
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'text-button'; remove.textContent = '지우기';
+        remove.setAttribute('aria-label', p.name + ' 프로필 지우기');
+        remove.addEventListener('click', () => {
+          if (!window.confirm(`'${p.name}' 프로필과 그 도감·도시·기록을 모두 지울까요? 되돌릴 수 없어요.`)) return;
+          try { PROFILE_BASES.forEach(base => localStorage.removeItem(keyFor(base, p.id))); } catch { /* 지울 수 있는 만큼만 지워요. */ }
+          profiles = profiles.filter(x => x.id !== p.id);
+          saveProfiles();
+          renderProfiles();
+        });
+        row.append(remove);
+      }
+    }
+    list.append(row);
+  }
+  $('profileForm').querySelector('button').disabled = profiles.length >= 6;
+  $('profileNameInput').disabled = profiles.length >= 6;
+  if (profiles.length >= 6) $('profileStatus').textContent = '프로필은 6개까지 만들 수 있어요.';
+}
+
+$('profileButton').addEventListener('click', () => { $('profileStatus').textContent = ''; renderProfiles(); $('profileDialog').showModal(); });
+$('profileClose').addEventListener('click', () => $('profileDialog').close());
+$('profileForm').addEventListener('submit', event => {
+  event.preventDefault();
+  const name = $('profileNameInput').value.trim().slice(0, 12);
+  if (!name) return;
+  if (profiles.some(p => p.name === name)) return void ($('profileStatus').textContent = '같은 이름의 프로필이 이미 있어요.');
+  profiles.push({ id: 'p' + Date.now().toString(36), name });
+  if (!saveProfiles()) return;
+  $('profileNameInput').value = '';
+  $('profileStatus').textContent = `'${name}' 프로필을 만들었어요. '이 프로필로'를 누르면 바뀌어요.`;
+  renderProfiles();
+});
+
+// ── 저장 코드: 지금 프로필의 기록을 글자 하나로 묶어(내보내기) 다른 기기에서 다시 풀어요(불러오기). ──
+// 한글도 안전하게 담으려고 UTF-8 바이트로 바꾼 뒤 base64 글자로 만들어요.
+function toCode(obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = '';
+  bytes.forEach(b => { bin += String.fromCharCode(b); });
+  return 'SC1-' + btoa(bin);
+}
+function fromCode(code) {
+  const clean = code.trim().replace(/\s+/g, '');
+  if (!clean.startsWith('SC1-')) throw new Error('형식이 달라요');
+  const bin = atob(clean.slice(4));
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, ch => ch.charCodeAt(0))));
+}
+
+$('exportButton').addEventListener('click', () => {
+  const data = {};
+  for (const base of PROFILE_BASES) {
+    try { const v = localStorage.getItem(keyFor(base, profileId)); if (v !== null) data[base] = v; } catch { /* 읽을 수 있는 것만 담아요. */ }
+  }
+  const box = $('exportCode');
+  box.value = toCode({ app: 'silent-city', v: 1, data });
+  box.hidden = false;
+  $('copyCode').hidden = false;
+  box.select();
+  $('profileStatus').textContent = '저장 코드를 만들었어요. 복사해서 다른 기기의 불러오기 칸에 붙여 넣으세요.';
+});
+$('copyCode').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('exportCode').value); $('profileStatus').textContent = '복사했어요!'; }
+  catch { $('exportCode').select(); $('profileStatus').textContent = '자동 복사가 안 돼요. 코드를 직접 선택해서 복사해 주세요.'; }
+});
+$('importButton').addEventListener('click', () => {
+  if (running) return void ($('profileStatus').textContent = '집중하는 동안에는 불러올 수 없어요.');
+  let pack;
+  try { pack = fromCode($('importCode').value); } catch { pack = null; }
+  // 우리 앱이 만든 코드인지, 알려진 저장 칸만 들어 있는지 확인해요.
+  const valid = pack && pack.app === 'silent-city' && pack.data && typeof pack.data === 'object' &&
+    Object.entries(pack.data).every(([k, v]) => PROFILE_BASES.includes(k) && typeof v === 'string');
+  if (!valid) return void ($('profileStatus').textContent = '저장 코드가 올바르지 않아요. 처음부터 끝까지 빠짐없이 붙여 넣었는지 확인해 주세요.');
+  const me = profiles.find(p => p.id === profileId);
+  if (!window.confirm(`지금 프로필('${me ? me.name : '나'}')의 도감·도시·기록을 불러온 내용으로 바꿀까요? 지금 기록은 사라져요.`)) return;
+  try {
+    PROFILE_BASES.forEach(base => localStorage.removeItem(keyFor(base, profileId)));
+    Object.entries(pack.data).forEach(([base, v]) => localStorage.setItem(keyFor(base, profileId), v));
+  } catch { return void ($('profileStatus').textContent = '저장 공간이 부족해서 불러오지 못했어요.'); }
+  location.reload();
+});
+renderProfiles();

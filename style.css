@@ -396,6 +396,8 @@ h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
 .sens-control { display: flex; align-items: center; gap: 10px; }
 .sens-control input { flex: 1; max-width: 320px; accent-color: var(--accent); }
 .sens-end { color: var(--muted); font-size: 13px; }
+.goal-select { padding: 10px 14px; font: inherit; font-size: 15px; color: var(--text); background: var(--soft); border: 1px solid var(--line); border-radius: 12px; }
+.goal-select:disabled { color: var(--muted); }
 .sens-control strong { min-width: 64px; font-size: 15px; }
 /* 효과음 토글: 켜져 있으면 강조색 테두리, 꺼져 있으면 회색 */
 .sfx-toggle[aria-pressed="true"] { border-color: var(--accent); color: #b3381b; background: var(--accent-soft); }
@@ -554,6 +556,32 @@ button:disabled { background: var(--soft); color: #9aa1ad; border: 1px solid var
 .music.playing .eq i:nth-child(4) { animation-delay: -.45s; }
 @keyframes eq { to { height: 18px; } }
 
+/* ── 프로필 ── 윗줄의 얼굴+이름 버튼과 가운데에 뜨는 프로필 창 */
+.profile-chip { display: inline-flex; align-items: center; gap: 8px; padding: 3px 12px 3px 3px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--card); color: var(--text); font: inherit; font-size: 15px; font-weight: 700; cursor: pointer; }
+.profile-chip:hover { background: var(--soft); }
+.profile-chip #profileName { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-dialog { width: min(480px, calc(100vw - 24px)); max-height: calc(100vh - 32px); padding: 22px; border: 0; border-radius: 22px;
+  background: var(--card); color: var(--text); box-shadow: 0 20px 50px #0f172a40; }
+.profile-dialog::backdrop { background: #0f172a8c; }
+.profile-list { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 8px; }
+.profile-list li { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; background: var(--soft); border: 1px solid var(--line); }
+.profile-list strong { flex: 1; font-size: 16px; overflow-wrap: anywhere; }
+.profile-list .secondary { padding: 8px 12px; font-size: 14px; }
+.profile-form { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 12px; }
+.profile-form input, .code-box { width: 100%; padding: 11px 14px; font: inherit; font-size: 15px; color: var(--text); background: var(--soft); border: 1px solid var(--line); border-radius: 12px; }
+.profile-form .secondary, .transfer-actions .secondary, #importButton { padding: 10px 16px; font-size: 15px; }
+.transfer-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.code-box { display: block; min-height: 72px; margin-top: 10px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; resize: vertical; word-break: break-all; }
+#importButton { margin-top: 8px; }
+
+/* ── 손가락으로 누르는 기기(휴대폰·태블릿) ── 작은 버튼과 슬라이더도 누르기 쉽게 키워요(최소 높이 44px). */
+@media (pointer: coarse) {
+  .text-button { min-height: 44px; padding: 10px 8px; }
+  .clock-tabs button { min-height: 40px; padding: 8px 14px; }
+  input[type="range"] { min-height: 44px; }
+}
+
 /* ── 좁은 화면 ── */
 @media (max-width: 960px) {
   .city-view { grid-template-columns: minmax(0,1fr) 245px; gap: 12px; }
@@ -563,6 +591,7 @@ button:disabled { background: var(--soft); color: #9aa1ad; border: 1px solid var
   .study-view { grid-template-areas: "clock" "plan" "music"; }
 }
 @media (max-width: 640px) {
+  .profile-chip #profileName { max-width: 52px; }
   .topbar-inner { padding: 12px 16px; }
   .logo { --u: 3px; }
 
