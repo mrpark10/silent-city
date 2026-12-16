@@ -9,6 +9,8 @@
 마이크로 주변 소리 크기만 재는 방치형 집중 게임 웹앱입니다.<br>
 켜 두고 공부만 하면 흙집 마을이 네온이 빛나는 미래 도시가 됩니다.
 
+### 👉 [바로 해 보기: mrpark10.github.io/silent-city](https://mrpark10.github.io/silent-city/)
+
 ![HTML](https://img.shields.io/badge/HTML-E34F26?style=flat-square&logo=html5&logoColor=white)
 ![CSS](https://img.shields.io/badge/CSS-1572B6?style=flat-square&logo=css3&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
@@ -128,6 +130,10 @@
 ## 실행 방법
 
 > 마이크는 보안 때문에 **`localhost` 또는 `https` 주소에서만** 켜져요. 파일을 더블클릭(`file://`)하면 마이크가 안 켜질 수 있어요.
+
+> 설치 없이 바로 쓰려면 **https://mrpark10.github.io/silent-city/** 를 열면 돼요. (크롬 추천, 마이크 허용 필요)
+
+직접 고쳐 보고 싶다면:
 
 1. 이 저장소를 내려받아요.
    ```bash
